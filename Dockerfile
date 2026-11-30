@@ -3,6 +3,9 @@ ARG DOTNET_SDK_IMAGE=mcr.microsoft.com/dotnet/sdk:6.0
 ARG DOTNET_RUNTIME_IMAGE=mcr.microsoft.com/dotnet/aspnet:6.0
 
 FROM ${NODE_IMAGE} AS frontend-build
+ARG SOURCE_DATE_EPOCH
+ARG VITE_BUILD_TIMESTAMP
+ENV VITE_BUILD_TIMESTAMP=${VITE_BUILD_TIMESTAMP}
 WORKDIR /src/app
 COPY app/package.json app/pnpm-lock.yaml ./
 RUN npx --yes pnpm@10.15.0 install --frozen-lockfile
@@ -10,18 +13,27 @@ COPY app/ ./
 RUN npm run build
 
 FROM ${DOTNET_SDK_IMAGE} AS publish
+ARG APP_VERSION
 WORKDIR /src
 COPY dy.net.csproj dy.net.sln ./
 COPY lib/ ./lib/
 RUN dotnet restore dy.net.csproj --disable-parallel
 COPY . ./
 COPY --from=frontend-build /src/app/dist/ ./app/dist/
-RUN dotnet publish dy.net.csproj -c Release --no-restore \
-    -p:DebugType=None -p:DebugSymbols=false -o /out /maxcpucount:1
+RUN set -eu; \
+    version="${APP_VERSION:-$(sed -n 's/.*<Version>\([^<]*\)<\/Version>.*/\1/p' dy.net.csproj | head -n 1)}"; \
+    dotnet publish dy.net.csproj -c Release --no-restore \
+      -p:Version="$version" -p:AssemblyVersion="$version.0" -p:FileVersion="$version.0" \
+      -p:DebugType=None -p:DebugSymbols=false -o /out /maxcpucount:1; \
+    sed -i -E "s/(\"deploy\"[[:space:]]*:[[:space:]]*)\"[^\"]*\"/\1\"docker\"/; s/(\"tagName\"[[:space:]]*:[[:space:]]*)\"[^\"]*\"/\1\"$version\"/" /out/appsettings.json
 
 FROM ${DOTNET_RUNTIME_IMAGE}
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg intel-media-va-driver mesa-va-drivers vainfo unzip fontconfig \
+ARG TARGETARCH
+RUN set -eu; \
+    intel_driver=""; \
+    if [ "$TARGETARCH" = amd64 ]; then intel_driver=intel-media-va-driver; fi; \
+    apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg $intel_driver mesa-va-drivers vainfo unzip fontconfig \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY fonts.zip /tmp/dysync-fonts.zip

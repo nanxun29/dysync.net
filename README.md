@@ -40,6 +40,39 @@
 
 ---
 
+## GitHub Actions 构建与发布
+
+新增的 [release.yml](.github/workflows/release.yml) 在推送版本标签（例如 `v1.2.3`）时自动运行，也可在 **Actions → Build and publish release → Run workflow** 中选择分支并填写 `1.2.3`。手动运行会在所有构建通过后，为所选提交创建对应版本标签。工作流需先进入默认分支，才能从 Actions 页面手动运行。
+
+版本只接受三段非负整数，不带前导零或预发布后缀；每段不超过 65534，以兼容 .NET 程序集版本。发布版本会注入程序集、运行配置和 FPK 清单，不必为每次发布手动修改仓库中的版本文件。
+
+在 **Settings → Secrets and variables → Actions → Repository secrets** 配置：
+
+| Secret | 用途 |
+| --- | --- |
+| `CCC_USERNAME` | 腾讯云容器镜像仓库用户名 |
+| `CCC_PASSWORD` | 腾讯云容器镜像仓库密码 |
+| `OPENLIST_USERNAME` | OpenList 用户名 |
+| `OPENLILIST_PASSWORD` | OpenList 密码，名称按此拼写，工作流映射为脚本的 `OPENLIST_PASSWORD` |
+
+Release 使用工作流自带的 `GITHUB_TOKEN`，无需额外 PAT。OpenList 账号需具备目标目录的创建、上传、读取下载、重命名和临时文件清理权限。
+
+发布结果（以 `1.2.3` 为例）：
+
+- Docker：`ccr.ccs.tencentyun.com/nanxun111/dy:1.2.3`，包含 `linux/amd64`、`linux/arm64`；同时提供 `1.2.3-amd64`、`1.2.3-arm64`。
+- `latest` 指向已完成发布的最高稳定版本，补发旧版本不会使其回退。
+- GitHub Release：`v1.2.3`，附件包含 `dy.net-1.2.3-x86_64.fpk`、对应 `.sha256` 和 `build-info.json`。
+- OpenList：`https://openlist.nxsir.cn/yidongpan/构建产物/dysync.net/dy.net/1.2.3/fnos-amd64/`，上传相同的 FPK、校验文件和构建记录。
+- Actions 保留构建产物 30 天；构建记录包含源提交、镜像 digest 和 FPK SHA256。
+
+两个 Docker 架构分别在原生 runner 构建并验证启动、重启和版本，FPK 完成包结构及启动检查后才进入正式发布。上传中断会保留草稿 Release，且不会推进 `latest`。可以对原运行选择 **Re-run failed jobs** 或以同一版本、同一提交重新运行；流程复用已记录的镜像和 FPK，并校验已有远端文件的实际 SHA256。同版本属于其他提交，或已发布文件内容不一致时，流程报错并保留现有内容，应使用新版本发布。
+
+本地可运行发布逻辑测试（不会连接真实发布端点）：
+
+```sh
+python3 -m unittest discover -s scripts/tests -v
+```
+
 ## 本分支与上游合并
 
 本分支保留 fnOS 打包、OpenList 存储、任务中心、直播提醒和安全重新替换功能，并集成上游数据库切换、扫码授权、信息流及画质选项。

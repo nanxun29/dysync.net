@@ -7,9 +7,13 @@ OPENLIST_BASE_URL=${OPENLIST_BASE_URL:-https://openlist.nxsir.cn}
 OPENLIST_USERNAME=${OPENLIST_USERNAME:?OPENLIST_USERNAME is required}
 OPENLIST_PASSWORD=${OPENLIST_PASSWORD:?OPENLIST_PASSWORD is required}
 OPENLIST_UPLOAD_ATTEMPTS=${OPENLIST_UPLOAD_ATTEMPTS:-6}
+# Release publication opts into content verification and refuses to replace existing versions.
+# Defaults retain the Jenkins uploader's existing behavior.
+OPENLIST_VERIFY_HASH=${OPENLIST_VERIFY_HASH:-0}
+OPENLIST_NO_OVERWRITE=${OPENLIST_NO_OVERWRITE:-0}
 
 test -f "$FILE" || { printf 'artifact does not exist: %s\n' "$FILE" >&2; exit 1; }
-for required_command in curl python3 stat basename sleep; do
+for required_command in curl python3 stat basename sleep sha256sum; do
     command -v "$required_command" >/dev/null 2>&1 || {
         printf 'required upload command is missing: %s\n' "$required_command" >&2
         exit 1
@@ -27,6 +31,7 @@ TEMP_PATH="$REMOTE_DIR/$TEMP_NAME"
 FINAL_PATH="$REMOTE_DIR/$FILE_NAME"
 LOCAL_SIZE=$(stat -c '%s' "$FILE")
 TOKEN=
+LOCAL_SHA256=$(sha256sum "$FILE" | cut -d' ' -f1)
 
 json_string() {
     python3 -c 'import json,sys; print(json.dumps(sys.argv[1], ensure_ascii=False))' "$1"
@@ -87,8 +92,33 @@ remote_size() {
     printf '%s' "$response" | python3 -c 'import json,sys; print((json.load(sys.stdin).get("data") or {}).get("size", -1))'
 }
 
+remote_sha256() {
+    local path=$1 response code raw_url
+    response=$(post_json /api/fs/get "{\"path\":$(json_string "$path"),\"password\":\"\"}") || return 1
+    code=$(printf '%s' "$response" | envelope_code)
+    [ "$code" = "200" ] || return 1
+    raw_url=$(printf '%s' "$response" | python3 -c 'import json,sys,urllib.parse
+value=(json.load(sys.stdin).get("data") or {}).get("raw_url", "")
+if urllib.parse.urlparse(value).scheme not in ("http","https"): sys.exit(1)
+print(value)') || return 1
+    # Do not forward the OpenList token to a storage provider's download host.
+    curl --silent --show-error --location --fail \
+        --connect-timeout 30 --max-time 3600 --speed-limit 1024 --speed-time 120 \
+        "$raw_url" | sha256sum | cut -d' ' -f1
+}
+
+verify_remote_content() {
+    local remote_hash
+    [ "$OPENLIST_VERIFY_HASH" = "1" ] || return 0
+    remote_hash=$(remote_sha256 "$1") || return 1
+    [ "$remote_hash" = "$LOCAL_SHA256" ] || {
+        printf 'OpenList SHA256 mismatch for %s\n' "$1" >&2
+        return 1
+    }
+}
+
 ensure_remote_directory() {
-    local current= segment response code
+    local current='' segment response code
     while IFS= read -r segment; do
         [ -n "$segment" ] || continue
         current="$current/$segment"
@@ -154,11 +184,17 @@ for attempt in $(seq 1 "$OPENLIST_UPLOAD_ATTEMPTS"); do
     upload_ready=1
     if login && ensure_remote_directory; then
         existing_size=$(remote_size "$FINAL_PATH" 2>/dev/null || true)
-        if [ "$existing_size" = "$LOCAL_SIZE" ]; then
-            printf 'OpenList artifact already exists with matching size: %s\n' "$FINAL_PATH"
+        if [ "$existing_size" = "$LOCAL_SIZE" ] && verify_remote_content "$FINAL_PATH"; then
+            printf 'OpenList artifact already exists and is verified: %s\n' "$FINAL_PATH"
+            remove_temporary_file
             exit 0
         fi
         if [ -n "$existing_size" ]; then
+            if [ "$OPENLIST_NO_OVERWRITE" = "1" ]; then
+                printf 'Refusing to overwrite an existing release artifact: %s\n' "$FINAL_PATH" >&2
+                remove_temporary_file
+                exit 1
+            fi
             remove_response=$(post_json /api/fs/remove "{\"dir\":$(json_string "$REMOTE_DIR"),\"names\":[$(json_string "$FILE_NAME")]}" || true)
             if [ "$(printf '%s' "$remove_response" | envelope_code)" != "200" ]; then
                 printf 'Unable to remove mismatched OpenList artifact before retry: %s\n' "$FINAL_PATH" >&2
@@ -166,9 +202,9 @@ for attempt in $(seq 1 "$OPENLIST_UPLOAD_ATTEMPTS"); do
             fi
         fi
 
-        if [ "$upload_ready" = "1" ] && upload_once && publish_temporary_file; then
+        if [ "$upload_ready" = "1" ] && upload_once && verify_remote_content "$TEMP_PATH" && publish_temporary_file; then
             final_size=$(remote_size "$FINAL_PATH") || final_size=-1
-            if [ "$final_size" = "$LOCAL_SIZE" ]; then
+            if [ "$final_size" = "$LOCAL_SIZE" ] && verify_remote_content "$FINAL_PATH"; then
                 printf 'OpenList upload verified: %s (%s bytes)\n' "$FINAL_PATH" "$final_size"
                 exit 0
             fi

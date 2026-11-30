@@ -18,6 +18,19 @@ grep -q '^server/libe_sqlite3.so$' "${WORK_DIR}/app-files.txt"
 escaped_version=$(printf '%s' "$EXPECTED_VERSION" | sed 's/\./\\./g')
 tar -xOzf "${WORK_DIR}/app.tgz" server/appsettings.json | \
     grep -Eq "\"fnVersion\"[[:space:]]*:[[:space:]]*\"${escaped_version}\""
+# Validate the actual payload architecture, not only the manifest label.
+tar -xOzf "${WORK_DIR}/app.tgz" server/dy.net | python3 -c '
+import sys
+header=sys.stdin.buffer.read(64)
+assert header[:6] == b"\x7fELF\x02\x01" and int.from_bytes(header[18:20], "little") == 62, "Expected a Linux amd64 ELF executable"
+while sys.stdin.buffer.read(1024 * 1024): pass
+'
+tar -xOzf "${WORK_DIR}/app.tgz" server/appsettings.json | python3 -c '
+import json,sys
+settings=json.load(sys.stdin)
+assert settings["deploy"] == "fn"
+assert settings["fnVersion"] == settings["tagName"] == sys.argv[1]
+' "$EXPECTED_VERSION"
 if grep -Eq '^server/(db|keys|upgrade-backups)/' "${WORK_DIR}/app-files.txt"; then
     echo 'Persistent data must not be included in app.tgz' >&2
     exit 1

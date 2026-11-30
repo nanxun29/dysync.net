@@ -17,3 +17,5 @@ data1
 /db/database-migration-status.json
 /db/database2.json
 /db
+__pycache__/
+*.py[cod]

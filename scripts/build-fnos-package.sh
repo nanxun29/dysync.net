@@ -23,12 +23,15 @@ mkdir -p "${OUTPUT_DIR}"
 (cd "${ROOT_DIR}/app" && npm run build)
 dotnet restore "${ROOT_DIR}/dy.net.csproj" -r linux-x64
 dotnet publish "${ROOT_DIR}/dy.net.csproj" -c Release -r linux-x64 --self-contained true --no-restore \
+    -p:Version="$PACKAGE_VERSION" \
+    -p:AssemblyVersion="${PACKAGE_ASSEMBLY_VERSION:-$BASE_VERSION.0}" \
+    -p:FileVersion="${PACKAGE_ASSEMBLY_VERSION:-$BASE_VERSION.0}" \
     -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=false -o "${WORK_DIR}/publish"
 
 mkdir -p "${WORK_DIR}/payload/server" "${WORK_DIR}/payload/ui/images" "${WORK_DIR}/package"
 cp -a "${WORK_DIR}/publish/." "${WORK_DIR}/payload/server/"
 cp "${ROOT_DIR}/appsettings.json" "${WORK_DIR}/payload/server/appsettings.json"
-sed -i -E "s/(\"tagName\"[[:space:]]*:[[:space:]]*)\"[^\"]*\"/\1\"${PACKAGE_VERSION}\"/; s/(\"fnVersion\"[[:space:]]*:[[:space:]]*)\"[^\"]*\"/\1\"${PACKAGE_VERSION}\"/" \
+sed -i -E "s/(\"deploy\"[[:space:]]*:[[:space:]]*)\"[^\"]*\"/\1\"fn\"/; s/(\"tagName\"[[:space:]]*:[[:space:]]*)\"[^\"]*\"/\1\"${PACKAGE_VERSION}\"/; s/(\"fnVersion\"[[:space:]]*:[[:space:]]*)\"[^\"]*\"/\1\"${PACKAGE_VERSION}\"/" \
     "${WORK_DIR}/payload/server/appsettings.json"
 rm -rf -- "${WORK_DIR}/payload/server/db" "${WORK_DIR}/payload/server/logs"
 cp "${ROOT_DIR}/fnos/ui/config" "${WORK_DIR}/payload/ui/config"

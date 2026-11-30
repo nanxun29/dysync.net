@@ -92,3 +92,18 @@ jobs:
             8.0.x
       - name: Verify all business tables round-trip across providers
         run: dotnet test tests/dy.net.Tests/dy.net.Tests.csproj --filter FullyQualifiedName~DatabaseMigrationCompatibilityTests
+
+  release-config:
+    name: Release workflow and scripts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - name: Test release retries, version protection and OpenList publication
+        run: python3 -m unittest discover -s scripts/tests -v
+      - name: Check GitHub Actions workflows
+        run: docker run --rm -v "$PWD:/repo" --workdir /repo rhysd/actionlint:1.7.12 -color
+      - name: Check shell scripts
+        run: |
+          bash -n scripts/build-fnos-package.sh scripts/upload-openlist-artifact.sh scripts/smoke-docker-image.sh
+          docker run --rm -v "$PWD:/repo" --workdir /repo koalaman/shellcheck:v0.10.0 scripts/build-fnos-package.sh scripts/upload-openlist-artifact.sh scripts/smoke-docker-image.sh

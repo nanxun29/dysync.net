@@ -1,0 +1,218 @@
+name: Build and publish release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version, e.g. 1.2.3 (without v)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ccr.ccs.tencentyun.com/nanxun111/dy
+  RELEASE_VERSION: ${{ inputs.version }}
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.metadata.outputs.version }}
+      commit: ${{ steps.metadata.outputs.commit }}
+      epoch: ${{ steps.metadata.outputs.epoch }}
+      fpk: ${{ steps.metadata.outputs.fpk }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Validate version, source and required credentials
+        id: metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CCC_USERNAME: ${{ secrets.CCC_USERNAME }}
+          CCC_PASSWORD: ${{ secrets.CCC_PASSWORD }}
+          OPENLIST_USERNAME: ${{ secrets.OPENLIST_USERNAME }}
+          OPENLIST_PASSWORD: ${{ secrets.OPENLILIST_PASSWORD }}
+        run: python3 scripts/release.py prepare
+
+  docker:
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    env:
+      RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+      STAGING_TAG: ccr.ccs.tencentyun.com/nanxun111/dy:build-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ccr.ccs.tencentyun.com
+          username: ${{ secrets.CCC_USERNAME }}
+          password: ${{ secrets.CCC_PASSWORD }}
+      - name: Reuse an already recorded release image
+        id: reuse
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARCH: ${{ matrix.arch }}
+        run: python3 scripts/release.py reuse-image --arch "$ARCH"
+      - name: Build image on its native architecture
+        if: steps.reuse.outputs.reused != 'true'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: Dockerfile
+          platforms: linux/${{ matrix.arch }}
+          load: true
+          tags: ${{ env.STAGING_TAG }}
+          provenance: false
+          sbom: false
+          build-args: |
+            APP_VERSION=${{ needs.prepare.outputs.version }}
+            SOURCE_DATE_EPOCH=${{ needs.prepare.outputs.epoch }}
+            VITE_BUILD_TIMESTAMP=${{ needs.prepare.outputs.epoch }}000
+          labels: |
+            org.opencontainers.image.version=${{ needs.prepare.outputs.version }}
+            org.opencontainers.image.revision=${{ needs.prepare.outputs.commit }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          cache-from: type=gha,scope=release-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=release-${{ matrix.arch }}
+      - name: Test startup, version and restart before staging
+        env:
+          REUSED: ${{ steps.reuse.outputs.reused }}
+          REUSED_REF: ${{ steps.reuse.outputs.image_ref }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          image_ref="$STAGING_TAG"
+          if [ "$REUSED" = true ]; then
+            image_ref="$REUSED_REF"
+            docker pull "$image_ref"
+          fi
+          bash scripts/smoke-docker-image.sh "$image_ref" "$ARCH" "$RELEASE_VERSION"
+      - name: Stage tested image and save immutable digest
+        env:
+          REUSED: ${{ steps.reuse.outputs.reused }}
+          REUSED_DIGEST: ${{ steps.reuse.outputs.digest }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          digest="$REUSED_DIGEST"
+          if [ "$REUSED" != true ]; then
+            docker push "$STAGING_TAG"
+            digest_ref=$(docker image inspect --format '{{index .RepoDigests 0}}' "$STAGING_TAG")
+            digest="${digest_ref#*@}"
+          fi
+          python3 scripts/release.py record-image --arch "$ARCH" --digest "$digest"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: docker-${{ matrix.arch }}
+          path: artifacts/image-*.json
+          if-no-files-found: error
+          retention-days: 30
+
+  fpk:
+    needs: prepare
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    env:
+      RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+      PACKAGE_VERSION: ${{ needs.prepare.outputs.version }}
+      PACKAGE_ASSEMBLY_VERSION: ${{ needs.prepare.outputs.version }}.0
+      SOURCE_DATE_EPOCH: ${{ needs.prepare.outputs.epoch }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+      - name: Reuse a previously uploaded package
+        id: reuse
+        run: python3 scripts/release.py reuse-fpk
+      - uses: actions/setup-node@v4
+        if: steps.reuse.outputs.reused != 'true'
+        with:
+          node-version: 20
+      - uses: actions/setup-dotnet@v4
+        if: steps.reuse.outputs.reused != 'true'
+        with:
+          dotnet-version: 6.0.x
+      - name: Install media tools
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Build FPK amd64
+        if: steps.reuse.outputs.reused != 'true'
+        run: |
+          npx --yes pnpm@10.15.0 --dir app install --frozen-lockfile
+          bash scripts/build-fnos-package.sh artifacts
+      - name: Verify and start FPK
+        env:
+          FPK_NAME: ${{ needs.prepare.outputs.fpk }}
+        run: |
+          (cd artifacts && sha256sum --check "$FPK_NAME.sha256")
+          bash scripts/verify-fnos-package.sh "artifacts/$FPK_NAME" "$PACKAGE_VERSION"
+          bash scripts/smoke-fnos-package.sh "artifacts/$FPK_NAME"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fnos-amd64
+          path: |
+            artifacts/*.fpk
+            artifacts/*.sha256
+          if-no-files-found: warn
+          retention-days: 30
+
+  publish:
+    needs: [prepare, docker, fpk]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    concurrency:
+      group: dysync-release-publish
+      cancel-in-progress: false
+    env:
+      RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+      OPENLIST_USERNAME: ${{ secrets.OPENLIST_USERNAME }}
+      OPENLIST_PASSWORD: ${{ secrets.OPENLILIST_PASSWORD }}
+      BUILD_TAG: github-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: docker-*
+          path: artifacts
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: fnos-amd64
+          path: artifacts
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ccr.ccs.tencentyun.com
+          username: ${{ secrets.CCC_USERNAME }}
+          password: ${{ secrets.CCC_PASSWORD }}
+      - name: Publish immutable assets and version tags, then promote latest
+        run: python3 scripts/release.py publish
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: release-metadata
+          path: |
+            artifacts/build-info.json
+            artifacts/release-notes.txt
+          if-no-files-found: warn
+          retention-days: 30
