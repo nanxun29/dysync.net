@@ -336,3 +336,15 @@ services:
 - 本免责声明的最终解释权归项目开发者所有，开发者保留随时修改本声明的权利。
 - 修改后的声明将在项目仓库中更新，建议使用者定期查阅。
 - 一旦使用本项目的代码、功能或相关资源，即视为您已充分理解并同意本免责声明的全部条款。如不同意，请立即停止使用。
+
+
+## 自动发布
+
+向 GitHub 推送 `vX.Y.Z` 格式的标签会触发 Actions 中的 **Release** 工作流。比如 `v0.3.9` 会生成：
+
+- Docker 镜像 `ccr.ccs.tencentyun.com/nanxun111/dy:v0.3.9-amd64`、`:v0.3.9-arm64` 和可自动匹配架构的 `:v0.3.9`。
+- 飞牛 amd64 安装包 `dy.net-0.3.9-amd64.fpk`，发布到对应的 GitHub Release 和 OpenList 的 `/yidongpan/构建产物/<仓库名>/dy.net/fnos/amd64/`。
+
+仓库 Secret `CCC_USERNAME`、`CCC_PASSWORD` 用于写入腾讯云镜像仓库。`OPENLIST_USERNAME`、`OPENLIST_PASSWORD` 对应的账号需要能读取目标目录、创建子目录并上传文件。`/yidongpan` 是已有的 OpenList 挂载路径。
+
+在 Actions 里手动运行 **Release** 可以验证构建，生成的 FPK 可从该次运行的 `fpk-amd64` 工件下载。只有标签推送会发布到外部目标。

@@ -1,0 +1,208 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  IMAGE: ccr.ccs.tencentyun.com/nanxun111/dy
+
+jobs:
+  frontend:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Resolve package version
+        id: version
+        shell: bash
+        run: |
+          if [[ $GITHUB_REF_TYPE == tag ]]; then
+            if [[ ! $GITHUB_REF_NAME =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+              echo "::error::Use a release tag in vX.Y.Z format."
+              exit 1
+            fi
+            version=${GITHUB_REF_NAME#v}
+          else
+            version=0.0.0
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: pnpm/action-setup@v4
+        with:
+          version: '11.25.0'
+      - name: Build frontend
+        shell: bash
+        run: |
+          # The tracked lockfile is behind package.json. Reconcile a disposable copy.
+          deps="$RUNNER_TEMP/frontend-deps"
+          mkdir -p "$deps"
+          cp app/package.json app/pnpm-lock.yaml "$deps/"
+          cat > "$deps/pnpm-workspace.yaml" <<'PNPM'
+          allowBuilds:
+            '@fortawesome/fontawesome-free': false
+            core-js: false
+            es5-ext: false
+            esbuild: true
+            vue-demi: true
+          PNPM
+          pnpm --dir "$deps" install --no-frozen-lockfile
+          ln -s "$deps/node_modules" app/node_modules
+          cd app
+          ./node_modules/.bin/vue-tsc --noEmit
+          ./node_modules/.bin/vite build --config vite.config.ts
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frontend-dist
+          path: app/dist/
+          if-no-files-found: error
+
+  docker:
+    needs: frontend
+    name: Docker ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    env:
+      VERSION: ${{ needs.frontend.outputs.version }}
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontend-dist
+          path: app/dist
+      - name: Prepare Docker context
+        run: bash .github/scripts/build-release.sh "docker-$ARCH" "$VERSION" "$RUNNER_TEMP/docker"
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        if: github.event_name == 'push'
+        with:
+          registry: ccr.ccs.tencentyun.com
+          username: ${{ secrets.CCC_USERNAME }}
+          password: ${{ secrets.CCC_PASSWORD }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: ${{ runner.temp }}/docker/context
+          platforms: linux/${{ matrix.arch }}
+          tags: ${{ env.IMAGE }}:v${{ env.VERSION }}-${{ matrix.arch }}
+          push: ${{ github.event_name == 'push' }}
+          provenance: false
+          sbom: false
+
+  docker-index:
+    name: Publish multi-architecture Docker tag
+    if: github.event_name == 'push'
+    needs: [frontend, docker]
+    runs-on: ubuntu-24.04
+    env:
+      VERSION: ${{ needs.frontend.outputs.version }}
+    steps:
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ccr.ccs.tencentyun.com
+          username: ${{ secrets.CCC_USERNAME }}
+          password: ${{ secrets.CCC_PASSWORD }}
+      - name: Publish manifest
+        run: |
+          docker buildx imagetools create --tag "$IMAGE:v$VERSION" \
+            "$IMAGE:v$VERSION-amd64" "$IMAGE:v$VERSION-arm64"
+
+  fpk:
+    name: FPK amd64
+    needs: frontend
+    runs-on: ubuntu-24.04
+    env:
+      VERSION: ${{ needs.frontend.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontend-dist
+          path: app/dist
+      - name: Build fnOS package
+        run: bash .github/scripts/build-release.sh fpk-amd64 "$VERSION" "$RUNNER_TEMP/fpk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fpk-amd64
+          path: ${{ runner.temp }}/fpk/*.fpk
+          if-no-files-found: error
+
+  github-release:
+    name: Publish FPK to GitHub Releases
+    if: github.event_name == 'push'
+    needs: [frontend, fpk]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.frontend.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: fpk-amd64
+          path: ${{ runner.temp }}/fpk
+      - name: Publish release asset
+        run: |
+          package="$RUNNER_TEMP/fpk/dy.net-$VERSION-amd64.fpk"
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "$package" --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" "$package" --repo "$GITHUB_REPOSITORY" \
+              --verify-tag --generate-notes
+          fi
+
+  openlist:
+    name: Publish FPK to OpenList
+    if: github.event_name == 'push'
+    needs: [frontend, fpk]
+    runs-on: ubuntu-24.04
+    env:
+      VERSION: ${{ needs.frontend.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: fpk-amd64
+          path: ${{ runner.temp }}/fpk
+      - name: Upload FPK
+        env:
+          OPENLIST_USERNAME: ${{ secrets.OPENLIST_USERNAME }}
+          OPENLIST_PASSWORD: ${{ secrets.OPENLIST_PASSWORD }}
+        run: |
+          bash .github/scripts/upload-openlist.sh "$RUNNER_TEMP/fpk/dy.net-$VERSION-amd64.fpk" \
+            "${GITHUB_REPOSITORY##*/}"
