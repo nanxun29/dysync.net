@@ -78,7 +78,20 @@ class GitHub:
         return json.loads(response.stdout) if response.stdout else None
 
     def release(self, tag):
-        return self.api(f"releases/tags/{tag}", missing=True)
+        release = self.api(f"releases/tags/{tag}", missing=True)
+        if release is not None:
+            return release
+        # The tag endpoint only returns published releases. Authenticated listing
+        # also includes drafts, which must be reused when publication is retried.
+        page = 1
+        while True:
+            releases = self.api(f"releases?per_page=100&page={page}")
+            for candidate in releases:
+                if candidate["tag_name"] == tag:
+                    return candidate
+            if len(releases) < 100:
+                return None
+            page += 1
 
     def tag_commit(self, tag):
         ref = self.api(f"git/ref/tags/{tag}", missing=True)
@@ -255,8 +268,10 @@ def publish(meta, directory):
             f"OpenList directory: {OPENLIST}{meta['openlist_dir']}\n",
             encoding="utf-8")
         run("gh", "release", "create", meta["tag"], "--repo", meta["repository"],
-            "--verify-tag", "--draft", "--title", meta["tag"], "--notes-file", str(notes))
+            "--verify-tag", "--target", meta["commit"], "--draft", "--title", meta["tag"], "--notes-file", str(notes))
         release = github.release(meta["tag"])
+        if release is None:
+            raise RuntimeError("Created draft release is not visible yet; retry publication with the same source.")
     # Record immutable digests before any external publication. Reruns reuse these exact builds.
     assets = {asset["name"] for asset in release["assets"]}
     for path in (info_path, directory / meta["fpk"], directory / (meta["fpk"] + ".sha256")):

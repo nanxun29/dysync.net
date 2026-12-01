@@ -48,6 +48,22 @@ class ReleaseTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "another commit"):
                 github.check_source(self.meta())
 
+    def test_draft_is_found_when_tag_endpoint_returns_404(self):
+        github = release.GitHub("nanxun29/dysync.net")
+        draft = {"tag_name": "v1.2.3", "draft": True, "assets": []}
+        with patch.object(github, "api", side_effect=[None, [draft]]) as api:
+            self.assertEqual(draft, github.release("v1.2.3"))
+            self.assertEqual("releases?per_page=100&page=1", api.call_args.args[0])
+
+    def test_draft_lookup_paginates_and_missing_release_returns_none(self):
+        github = release.GitHub("nanxun29/dysync.net")
+        first_page = [{"tag_name": "v9.9.9"}] * 100
+        draft = {"tag_name": "v1.2.3", "draft": True}
+        with patch.object(github, "api", side_effect=[None, first_page, [draft]]):
+            self.assertEqual(draft, github.release("v1.2.3"))
+        with patch.object(github, "api", side_effect=[None, []]):
+            self.assertIsNone(github.release("v1.2.3"))
+
     def test_latest_compares_versions_numerically_and_never_regresses(self):
         self.assertFalse(release.should_update_latest("1.2.3", ["v1.10.0", "v1.2.2"]))
         self.assertTrue(release.should_update_latest("1.10.0", ["v1.9.9", "v1.10.0"]))
