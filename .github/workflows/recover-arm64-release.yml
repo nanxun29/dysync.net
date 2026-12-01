@@ -1,0 +1,178 @@
+name: Recover ARM64 release upload
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_run:
+        description: 'Original release run with successful amd64 and FPK jobs'
+        required: true
+        type: string
+      version:
+        description: 'Original build version, e.g. 0.3.10'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 85
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_VERSION: ${{ inputs.version }}
+      SOURCE_RUN: ${{ inputs.source_run }}
+      STAGING_TAG: ccr.ccs.tencentyun.com/nanxun111/dy:recover-${{ github.run_id }}-${{ github.run_attempt }}-arm64
+    steps:
+      - uses: actions/checkout@v6
+      - name: Verify original builds and preserve current publication script
+        id: source
+        run: |
+          python3 - <<'PY'
+          import json, os, re, subprocess
+          from scripts.release import version_tuple
+          version_tuple(os.environ['RELEASE_VERSION'])
+          run_id = os.environ['SOURCE_RUN']
+          assert re.fullmatch(r'[0-9]+', run_id), 'Invalid source run'
+          repo = os.environ['GITHUB_REPOSITORY']
+          def api(path):
+              return json.loads(subprocess.check_output(['gh', 'api', f'repos/{repo}/{path}'], text=True))
+          run = api(f'actions/runs/{run_id}')
+          assert run['path'] == '.github/workflows/release.yml', 'Expected a release build'
+          assert run['head_repository']['full_name'] == repo, 'Unexpected source repository'
+          jobs = api(f'actions/runs/{run_id}/jobs?per_page=100')['jobs']
+          expected = {'prepare', 'fpk', 'docker (amd64, ubuntu-24.04)'}
+          successful = {j['name'] for j in jobs if j['conclusion'] == 'success'}
+          assert expected <= successful, 'Original build or startup checks did not pass'
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              output.write(f"commit={run['head_sha']}\n")
+          PY
+          cp scripts/push-release-image.sh "$RUNNER_TEMP/push-release-image.sh"
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ steps.source.outputs.commit }}
+      - name: Read original source timestamp
+        id: metadata
+        run: echo "epoch=$(git show -s --format=%ct HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Limit concurrent registry uploads
+        run: |
+          sudo python3 - <<'PY'
+          import json
+          from pathlib import Path
+          path = Path('/etc/docker/daemon.json')
+          config = json.loads(path.read_text()) if path.exists() else {}
+          config['max-concurrent-uploads'] = 1
+          path.parent.mkdir(parents=True, exist_ok=True)
+          path.write_text(json.dumps(config))
+          PY
+          sudo systemctl restart docker
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ccr.ccs.tencentyun.com
+          username: ${{ secrets.CCC_USERNAME }}
+          password: ${{ secrets.CCC_PASSWORD }}
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: Dockerfile
+          platforms: linux/arm64
+          load: true
+          tags: ${{ env.STAGING_TAG }}
+          provenance: false
+          sbom: false
+          build-args: |
+            APP_VERSION=${{ inputs.version }}
+            SOURCE_DATE_EPOCH=${{ steps.metadata.outputs.epoch }}
+            VITE_BUILD_TIMESTAMP=${{ steps.metadata.outputs.epoch }}000
+          labels: |
+            org.opencontainers.image.version=${{ inputs.version }}
+            org.opencontainers.image.revision=${{ steps.source.outputs.commit }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          cache-from: type=gha,scope=release-arm64
+          cache-to: type=gha,mode=max,scope=release-arm64
+      - name: Verify startup and upload with bounded retries
+        run: |
+          bash scripts/smoke-docker-image.sh "$STAGING_TAG" arm64 "$RELEASE_VERSION"
+          bash "$RUNNER_TEMP/push-release-image.sh" "$STAGING_TAG"
+          digest_ref=$(docker image inspect --format '{{index .RepoDigests 0}}' "$STAGING_TAG")
+          python3 scripts/release.py record-image --arch arm64 --digest "${digest_ref#*@}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recovered-arm64
+          path: artifacts/image-arm64.json
+          if-no-files-found: error
+
+  publish:
+    needs: arm64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    concurrency:
+      group: dysync-release-publish
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_VERSION: ${{ inputs.version }}
+      SOURCE_RUN: ${{ inputs.source_run }}
+      OPENLIST_USERNAME: ${{ secrets.OPENLIST_USERNAME }}
+      OPENLIST_PASSWORD: ${{ secrets.OPENLIST_PASSWORD || secrets.OPENLILIST_PASSWORD }}
+      BUILD_TAG: github-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Verify original builds and preserve current publication script
+        id: source
+        run: |
+          python3 - <<'PY'
+          import json, os, re, subprocess
+          from scripts.release import version_tuple
+          version_tuple(os.environ['RELEASE_VERSION'])
+          run_id = os.environ['SOURCE_RUN']
+          assert re.fullmatch(r'[0-9]+', run_id), 'Invalid source run'
+          repo = os.environ['GITHUB_REPOSITORY']
+          def api(path):
+              return json.loads(subprocess.check_output(['gh', 'api', f'repos/{repo}/{path}'], text=True))
+          run = api(f'actions/runs/{run_id}')
+          assert run['path'] == '.github/workflows/release.yml', 'Expected a release build'
+          assert run['head_repository']['full_name'] == repo, 'Unexpected source repository'
+          jobs = api(f'actions/runs/{run_id}/jobs?per_page=100')['jobs']
+          expected = {'prepare', 'fpk', 'docker (amd64, ubuntu-24.04)'}
+          successful = {j['name'] for j in jobs if j['conclusion'] == 'success'}
+          assert expected <= successful, 'Original build or startup checks did not pass'
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              output.write(f"commit={run['head_sha']}\n")
+          PY
+          cp scripts/release.py "$RUNNER_TEMP/verified-release.py"
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ inputs.source_run }}
+          github-token: ${{ github.token }}
+          name: docker-amd64
+          path: artifacts
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: recovered-arm64
+          path: artifacts
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ inputs.source_run }}
+          github-token: ${{ github.token }}
+          name: fnos-amd64
+          path: artifacts
+      - name: Use original source identity and corrected publication logic
+        env:
+          SOURCE_COMMIT: ${{ steps.source.outputs.commit }}
+        run: |
+          git fetch origin "$SOURCE_COMMIT"
+          git checkout --detach "$SOURCE_COMMIT"
+          cp "$RUNNER_TEMP/verified-release.py" scripts/release.py
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ccr.ccs.tencentyun.com
+          username: ${{ secrets.CCC_USERNAME }}
+          password: ${{ secrets.CCC_PASSWORD }}
+      - name: Publish verified original artifacts
+        run: python3 scripts/release.py publish
