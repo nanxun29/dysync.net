@@ -30,5 +30,8 @@ docker exec "$SMOKE_NAME" cat /app/appsettings.json |
 docker exec "$SMOKE_NAME" ffmpeg -version >/dev/null
 docker exec "$SMOKE_NAME" ffprobe -version >/dev/null
 docker restart "$SMOKE_NAME" >/dev/null
+# Docker may assign a new ephemeral host port when the container restarts.
+host_port=$(docker port "$SMOKE_NAME" 10101/tcp | sed -n 's/.*://p' | head -n 1)
+test -n "$host_port"
 check_ready
 printf 'Docker startup/restart verified: %s (%s, version %s)\n' "$IMAGE_REF" "$EXPECTED_ARCH" "$EXPECTED_VERSION"
