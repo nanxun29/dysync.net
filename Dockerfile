@@ -1,6 +1,6 @@
 ARG NODE_IMAGE=node:20-bookworm-slim
 ARG DOTNET_SDK_IMAGE=mcr.microsoft.com/dotnet/sdk:6.0
-ARG DOTNET_RUNTIME_IMAGE=mcr.microsoft.com/dotnet/aspnet:6.0
+ARG DOTNET_RUNTIME_IMAGE=mcr.microsoft.com/dotnet/aspnet:6.0-bookworm-slim
 
 FROM ${NODE_IMAGE} AS frontend-build
 ARG SOURCE_DATE_EPOCH
@@ -32,8 +32,11 @@ ARG TARGETARCH
 RUN set -eu; \
     intel_driver=""; \
     if [ "$TARGETARCH" = amd64 ]; then intel_driver=intel-media-va-driver; fi; \
-    apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg $intel_driver mesa-va-drivers vainfo unzip fontconfig \
+    for source in /etc/apt/sources.list /etc/apt/sources.list.d/*.sources /etc/apt/sources.list.d/*.list; do \
+        if [ -f "$source" ]; then sed -i 's|http://deb.debian.org|https://deb.debian.org|g' "$source"; fi; \
+    done; \
+    apt-get -o Acquire::Retries=5 update \
+    && apt-get -o Acquire::Retries=5 install -y --no-install-recommends ca-certificates curl ffmpeg $intel_driver mesa-va-drivers vainfo unzip fontconfig \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY fonts.zip /tmp/dysync-fonts.zip
