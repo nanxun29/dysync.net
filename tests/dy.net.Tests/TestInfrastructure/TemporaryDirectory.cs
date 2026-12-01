@@ -10,8 +10,26 @@ internal sealed class TemporaryDirectory : IDisposable
 
     public string Path { get; }
 
-    public void Dispose()
+    public void Dispose() => DeleteDirectory(Path);
+
+    internal static void DeleteDirectory(string path)
     {
-        if (Directory.Exists(Path)) Directory.Delete(Path, true);
+        for (var attempt = 0; ; attempt++)
+        {
+            // SQLite pools retain file handles after clients are disposed on Windows.
+            if (OperatingSystem.IsWindows()) Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            try
+            {
+                if (Directory.Exists(path)) Directory.Delete(path, true);
+                return;
+            }
+            catch (IOException) when (OperatingSystem.IsWindows() && attempt < 4)
+            {
+                // Release abandoned client copies without hiding cleanup failures.
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                Thread.Sleep(100);
+            }
+        }
     }
 }

@@ -53,7 +53,7 @@
 | `CCC_USERNAME` | 腾讯云容器镜像仓库用户名 |
 | `CCC_PASSWORD` | 腾讯云容器镜像仓库密码 |
 | `OPENLIST_USERNAME` | OpenList 用户名 |
-| `OPENLILIST_PASSWORD` | OpenList 密码，名称按此拼写，工作流映射为脚本的 `OPENLIST_PASSWORD` |
+| `OPENLIST_PASSWORD` | OpenList 密码；工作流兼容旧名称 `OPENLILIST_PASSWORD` |
 
 Release 使用工作流自带的 `GITHUB_TOKEN`，无需额外 PAT。OpenList 账号需具备目标目录的创建、上传、读取下载、重命名和临时文件清理权限。
 

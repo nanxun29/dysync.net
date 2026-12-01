@@ -138,8 +138,7 @@ def prepare():
     missing = [name for name in ("CCC_USERNAME", "CCC_PASSWORD", "OPENLIST_USERNAME", "OPENLIST_PASSWORD")
                if not os.environ.get(name)]
     if missing:
-        raise RuntimeError("Missing repository secrets: " + ", ".join(
-            "OPENLILIST_PASSWORD" if n == "OPENLIST_PASSWORD" else n for n in missing))
+        raise RuntimeError("Missing repository secrets: " + ", ".join(missing))
     meta = current_metadata()
     GitHub(meta["repository"]).check_source(meta)
     for key, value in meta.items():

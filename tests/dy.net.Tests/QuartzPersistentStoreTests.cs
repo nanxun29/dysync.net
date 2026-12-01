@@ -73,7 +73,7 @@ public class QuartzPersistentStoreTests
         }
         finally
         {
-            if (Directory.Exists(dataRoot)) Directory.Delete(dataRoot, recursive: true);
+            TestInfrastructure.TemporaryDirectory.DeleteDirectory(dataRoot);
         }
     }
 

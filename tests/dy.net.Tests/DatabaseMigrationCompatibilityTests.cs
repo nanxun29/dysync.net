@@ -72,7 +72,7 @@ public class DatabaseMigrationCompatibilityTests
                     .MakeGenericMethod(type).Invoke(null, new object[] { returned });
             Assert.Equal(replacement.OriginalVideoJson, returned.Queryable<DouyinReDownload>().Single().OriginalVideoJson);
         }
-        finally { Directory.Delete(directory, true); }
+        finally { TestInfrastructure.TemporaryDirectory.DeleteDirectory(directory); }
     }
 
     private static void Seed<T>(ISqlSugarClient db) where T : class, new()

@@ -35,7 +35,7 @@ jobs:
           CCC_USERNAME: ${{ secrets.CCC_USERNAME }}
           CCC_PASSWORD: ${{ secrets.CCC_PASSWORD }}
           OPENLIST_USERNAME: ${{ secrets.OPENLIST_USERNAME }}
-          OPENLIST_PASSWORD: ${{ secrets.OPENLILIST_PASSWORD }}
+          OPENLIST_PASSWORD: ${{ secrets.OPENLIST_PASSWORD || secrets.OPENLILIST_PASSWORD }}
         run: python3 scripts/release.py prepare
 
   docker:
@@ -184,7 +184,7 @@ jobs:
       RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
       GH_TOKEN: ${{ github.token }}
       OPENLIST_USERNAME: ${{ secrets.OPENLIST_USERNAME }}
-      OPENLIST_PASSWORD: ${{ secrets.OPENLILIST_PASSWORD }}
+      OPENLIST_PASSWORD: ${{ secrets.OPENLIST_PASSWORD || secrets.OPENLILIST_PASSWORD }}
       BUILD_TAG: github-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@v6
