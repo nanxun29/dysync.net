@@ -5,14 +5,14 @@
     }">
     <section class="login-card">
       <div class="brand-block">
-        <img src="/logo.png" alt="抖小云 Logo" class="brand-logo" />
+        <img src="/logo.png" alt="抖小云 Logo" class="brand-logo" width="100" height="100" />
         <h1 class="brand-title">抖小云</h1>
         <p class="brand-subtitle">轻松同步你喜欢的抖音视频</p>
       </div>
 
       <a-form :model="form" :wrapperCol="{ span: 24 }" @finish="login" class="login-form">
         <a-form-item :required="true" name="username" :validate-status="usernameStatus" class="form-item">
-          <a-input v-model:value="form.username" autocomplete="new-username" placeholder="用户名" class="login-input">
+          <a-input v-model:value="form.username" autocomplete="username" aria-label="用户名" placeholder="用户名" class="login-input">
             <template #prefix>
               <svg class="input-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
                 <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path>
@@ -23,7 +23,7 @@
         </a-form-item>
 
         <a-form-item :required="true" name="password" :validate-status="passwordStatus" class="form-item">
-          <a-input v-model:value="form.password" autocomplete="new-password" placeholder="密码" class="login-input" :type="showPassword ? 'text' : 'password'">
+          <a-input v-model:value="form.password" autocomplete="current-password" aria-label="密码" placeholder="密码" class="login-input" :type="showPassword ? 'text' : 'password'">
             <template #prefix>
               <svg class="input-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
                 <rect x="3" y="11" width="18" height="10" rx="2"></rect>
@@ -31,7 +31,7 @@
               </svg>
             </template>
             <template #suffix>
-              <button class="password-toggle" type="button" @click="showPassword = !showPassword">
+              <button class="password-toggle" type="button" :aria-label="showPassword ? '隐藏密码' : '显示密码'" :aria-pressed="showPassword" @click="showPassword = !showPassword">
                 <EyeOutlined v-if="showPassword" aria-label="隐藏密码" />
                 <EyeInvisibleOutlined v-else aria-label="显示密码" />
               </button>
@@ -45,7 +45,7 @@
         </div>
 
         <!-- 登录按钮 -->
-        <a-button html-type="submit" class="login-submit h-[48px] md:h-[52px] w-full rounded-lg transition-all duration-300 hover:bg-primary/90 bg-primary border-primary text-white text-base font-medium shadow-md" type="primary" :loading="loading" :disabled="loading" aria-label="登录">
+        <a-button html-type="submit" class="login-submit" type="primary" :loading="loading" :disabled="loading" aria-label="登录">
           <span v-if="!loading">登录</span>
           <span v-else>登录中...</span>
         </a-button>
@@ -204,176 +204,451 @@ function handleRegister() {
 }
 </script>
 
-<style scoped>
-/* 全局布局适配 - 替代原外层容器的样式 */
-:root {
-  -webkit-text-size-adjust: 100%; /* 禁止iOS文本缩放 */
-  -webkit-font-smoothing: antialiased; /* 优化字体渲染 */
+<style scoped lang="less">
+.login-card {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  padding: 44px 46px 42px;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  border-radius: 22px;
+  background: linear-gradient(180deg, rgba(17, 29, 48, 0.84), rgba(10, 20, 36, 0.88));
+  box-shadow: 0 30px 80px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
 }
 
-body {
-  margin: 0;
-  padding: 0;
-  overflow-x: hidden;
-  min-height: 100vh;
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-  /* 全局居中布局 */
+.brand-block {
   display: flex;
+  flex-direction: column;
+  align-items: center;
+  margin-bottom: 30px;
+  text-align: center;
+}
+
+.brand-logo {
+  display: block;
+  flex: 0 0 auto;
+  width: 100px;
+  height: 100px;
+  margin-bottom: 16px;
+  object-fit: contain;
+  filter: drop-shadow(0 8px 18px rgba(69, 150, 255, 0.22));
+}
+
+.brand-title {
+  margin: 0;
+  color: #f8fafc;
+  font-size: 32px;
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: 0.08em;
+}
+
+.brand-subtitle {
+  margin: 10px 0 0;
+  color: rgba(203, 213, 225, 0.68);
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.login-form {
+  width: 100%;
+}
+
+.form-item {
+  margin-bottom: 16px;
+}
+
+.login-input {
+  height: 52px;
+  padding: 0 14px !important;
+  border: 1px solid rgba(148, 163, 184, 0.28) !important;
+  border-radius: 10px !important;
+  color: #f8fafc !important;
+  font-size: 16px;
+  background: rgba(14, 26, 44, 0.72) !important;
+  box-shadow: none !important;
+  transition: border-color 0.2s ease, background-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.login-input:hover {
+  border-color: rgba(148, 163, 184, 0.46) !important;
+}
+
+.login-input:focus,
+.login-input.ant-input-affix-wrapper-focused {
+  border-color: rgba(47, 140, 255, 0.88) !important;
+  background: rgba(17, 31, 51, 0.9) !important;
+  box-shadow: 0 0 0 3px rgba(47, 140, 255, 0.14) !important;
+}
+
+.input-icon {
+  width: 20px;
+  height: 20px;
+  margin-right: 9px;
+  color: rgba(203, 213, 225, 0.74);
+}
+
+.password-toggle {
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  padding: 4px;
+  width: 44px;
+  height: 44px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  color: rgba(203, 213, 225, 0.68);
+  font-size: 17px;
+  background: transparent;
+  cursor: pointer;
+  transition: color 0.2s ease;
 }
 
-/* 登录卡片核心样式 */
-.login-box {
-  box-sizing: border-box;
-  touch-action: manipulation; /* 优化触摸性能 */
-  position: relative;
-  z-index: 1;
-  /* 移动端全屏，PC端保留原max-w-md（默认28rem/448px）+ 90vw限制 */
+.password-toggle:hover {
+  color: #57adff;
 }
 
-/* 移动端适配（<768px） */
-@media (max-width: 767.98px) {
-  body {
-    padding: 0;
-  }
-  .login-box {
-    max-width: 100vw !important; /* 移动端全屏 */
-    min-height: 100vh;
-    min-height: 100dvh;
-    border: none !important;
-    border-radius: 0 !important;
-    box-shadow: none !important;
-    padding: 20px 16px !important;
-    padding-top: clamp(48px, 14vh, 112px) !important;
-    padding-bottom: max(24px, env(safe-area-inset-bottom)) !important;
-  }
-  .third-title {
-    font-size: 1.25rem !important;
-  }
-  ::v-deep(.ant-input) {
-    font-size: 14px; /* 移动端字体适配 */
-  }
+.form-options {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 2px 0 22px;
 }
 
-/* 小屏手机额外适配 */
-@media (max-width: 480px) {
-  .login-box {
-    padding-top: 15vh !important;
-  }
+.remember-check {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  color: rgba(207, 226, 255, 0.84);
+  font-size: 14px;
 }
 
-/* PC端样式（保留原有宽度，仅调小最大宽度） */
-@media (min-width: 768px) {
-  body {
-    padding: 8px;
-  }
-  .login-box {
-    /* 原宽度是 min(448px, 90vw)，现调整为更小的数值，比如 380px（可根据需求修改） */
-    max-width: min(340px, 90vw) !important;
-    min-height: auto !important;
-    border: 1px solid #e5e7eb !important;
-    border-radius: 1rem !important;
-    box-shadow: 0 10px 15px -3px rgb(0 0 0 / 0.1) !important;
-    padding-top: 0 !important;
-  }
+.forgot-link {
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  color: #57adff;
+  font-size: 14px;
+  background: transparent;
+  cursor: pointer;
+  transition: color 0.2s ease;
 }
 
-/* 输入框聚焦动画优化 */
-::v-deep(.ant-input) {
-  box-sizing: border-box;
-}
-::v-deep(.ant-input:focus) {
-  box-shadow: 0 0 0 2px rgba(79, 70, 229, 0.2) !important;
-  border-color: #4f46e5 !important;
-  outline: none; /* 移除默认轮廓 */
+.forgot-link:hover {
+  color: #8ac7ff;
 }
 
-/* 复选框样式优化 */
-::v-deep(.ant-checkbox-checked .ant-checkbox-inner) {
-  background-color: #4f46e5 !important;
-  border-color: #4f46e5 !important;
-}
-::v-deep(.ant-checkbox:hover .ant-checkbox-inner) {
-  border-color: #4f46e5 !important;
-}
-::v-deep(.ant-checkbox) {
-  transform: scale(0.9); /* 移动端复选框适当缩小 */
-}
-
-/* 按钮样式优化 */
-::v-deep(.ant-btn-primary) {
-  background-color: #4f46e5 !important;
-  border-color: #4f46e5 !important;
-  box-sizing: border-box;
-}
 .login-submit {
+  width: 100%;
+  height: 52px;
   min-height: 48px;
   touch-action: manipulation;
   -webkit-tap-highlight-color: transparent;
-  transform: translateZ(0);
+  border: 0 !important;
+  border-radius: 10px !important;
+  color: #ffffff !important;
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: 0.18em;
+  background: linear-gradient(135deg, #22c7ff 0%, #1677ff 52%, #3155e7 100%) !important;
+  box-shadow: 0 12px 28px rgba(22, 119, 255, 0.28);
+  transition: transform 0.18s ease, box-shadow 0.18s ease, filter 0.18s ease;
 }
+
+.login-submit:hover,
+.login-submit:focus {
+  color: #ffffff !important;
+  filter: brightness(1.06);
+  transform: translateY(-1px);
+  box-shadow: 0 15px 34px rgba(22, 119, 255, 0.34);
+}
+
 .login-submit:active {
-  transform: scale(0.985);
+  transform: translateY(0);
 }
+
 .login-submit-status {
   min-height: 18px;
-  padding-top: 4px;
-  color: #64748b;
+  margin-top: 6px;
+  color: #cbd5e1;
   font-size: 12px;
   text-align: center;
 }
 
-@media (hover: none) {
-  .login-box,
-  .login-box:hover {
-    transform: none !important;
+.password-toggle:focus-visible,
+.forgot-link:focus-visible,
+.login-submit:focus-visible {
+  outline: 2px solid #8ac7ff;
+  outline-offset: 3px;
+}
+
+:deep(.ant-input) {
+  color: #f8fafc !important;
+  background: transparent !important;
+}
+
+:deep(.ant-input::placeholder) {
+  color: #a6b7cc !important;
+}
+
+:deep(.ant-form-item-explain-error) {
+  color: #fca5a5;
+  font-size: 12px;
+}
+
+:deep(.ant-checkbox-inner) {
+  border-color: rgba(148, 163, 184, 0.54);
+  background: rgba(14, 26, 44, 0.9);
+}
+
+:deep(.ant-checkbox-checked .ant-checkbox-inner) {
+  border-color: #2f8cff !important;
+  background: #2f8cff !important;
+}
+
+:deep(.ant-checkbox-checked::after) {
+  border-color: #2f8cff !important;
+}
+
+:deep(.ant-checkbox-wrapper:hover .ant-checkbox-inner),
+:deep(.ant-checkbox:hover .ant-checkbox-inner) {
+  border-color: #2f8cff !important;
+}
+
+.reset-modal-title {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.reset-modal-icon {
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border: 1px solid rgba(88, 174, 255, 0.28);
+  border-radius: 11px;
+  color: #66b8ff;
+  background: linear-gradient(145deg, rgba(47, 140, 255, 0.18), rgba(22, 119, 255, 0.07));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+.reset-modal-icon svg {
+  width: 21px;
+  height: 21px;
+}
+
+.reset-modal-heading {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.reset-modal-heading strong {
+  color: #f8fafc;
+  font-size: 17px;
+  font-weight: 650;
+  line-height: 1.35;
+}
+
+.reset-modal-heading small {
+  color: rgba(148, 163, 184, 0.76);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.reset-guide {
+  padding: 2px 0 0;
+}
+
+.reset-tip {
+  margin-bottom: 20px;
+  padding: 11px 13px;
+  border: 1px solid rgba(56, 143, 255, 0.2);
+  border-radius: 10px;
+  color: rgba(203, 225, 255, 0.8);
+  font-size: 13px;
+  line-height: 1.65;
+  background: rgba(22, 119, 255, 0.08);
+}
+
+.reset-step {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  margin-bottom: 17px;
+  color: rgba(226, 232, 240, 0.84);
+  font-size: 14px;
+  line-height: 1.75;
+}
+
+.step-number {
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 25px;
+  height: 25px;
+  margin-top: 1px;
+  border: 1px solid rgba(107, 188, 255, 0.3);
+  border-radius: 8px;
+  color: #dff1ff;
+  font-size: 12px;
+  font-weight: 700;
+  background: linear-gradient(135deg, rgba(51, 169, 255, 0.92), rgba(22, 119, 255, 0.92));
+  box-shadow: 0 6px 16px rgba(22, 119, 255, 0.18);
+}
+
+.reset-step code {
+  padding: 2px 6px;
+  border: 1px solid rgba(79, 163, 255, 0.17);
+  border-radius: 5px;
+  color: #8ac7ff;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  background: rgba(47, 140, 255, 0.1);
+}
+
+.reset-actions {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 5px;
+}
+
+.reset-close-button {
+  min-width: 112px;
+  height: 40px;
+  border: 0 !important;
+  border-radius: 9px !important;
+  color: #fff !important;
+  font-weight: 600;
+  background: linear-gradient(135deg, #27b8ff, #1677ff 58%, #3155e7) !important;
+  box-shadow: 0 10px 22px rgba(22, 119, 255, 0.24);
+}
+
+.reset-close-button:hover,
+.reset-close-button:focus {
+  color: #fff !important;
+  filter: brightness(1.06);
+}
+
+:global(.forgot-modal-wrap .ant-modal-content) {
+  overflow: hidden;
+  border: 1px solid rgba(125, 178, 235, 0.24);
+  border-radius: 18px;
+  background: linear-gradient(180deg, rgba(17, 29, 48, 0.98), rgba(8, 18, 33, 0.99));
+  box-shadow: 0 30px 90px rgba(0, 0, 0, 0.56), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+}
+
+:global(.forgot-modal-wrap .ant-modal-header) {
+  margin: 0;
+  padding: 22px 24px 17px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.15);
+  background: transparent;
+}
+
+:global(.forgot-modal-wrap .ant-modal-title) {
+  color: #f8fafc;
+  background: transparent;
+}
+
+:global(.forgot-modal-wrap .ant-modal-body) {
+  padding: 22px 24px 24px;
+  color: #e2e8f0;
+}
+
+:global(.forgot-modal-wrap .ant-modal-close) {
+  top: 18px;
+  right: 18px;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  color: rgba(203, 213, 225, 0.72);
+  transition: color 0.2s ease, background-color 0.2s ease;
+}
+
+:global(.forgot-modal-wrap .ant-modal-close:hover) {
+  color: #f8fafc;
+  background: rgba(148, 163, 184, 0.1);
+}
+
+:global(.forgot-modal-wrap .ant-modal-close-x) {
+  width: 34px;
+  height: 34px;
+  line-height: 34px;
+}
+
+@media (max-width: 767.98px) {
+  .login-card {
+    padding: 28px 22px 24px;
+    border-radius: 18px;
+  }
+
+  .brand-block {
+    margin-bottom: 24px;
+  }
+
+  .brand-logo {
+    width: 80px;
+    height: 80px;
+    margin-bottom: 12px;
+  }
+
+  .brand-title {
+    font-size: 27px;
+  }
+
+  .brand-subtitle {
+    margin-top: 7px;
+    font-size: 13px;
+  }
+
+  .login-input,
+  .login-submit {
+    height: 48px;
   }
 }
-::v-deep(.ant-btn-primary:hover) {
-  background-color: #4338ca !important;
-  border-color: #4338ca !important;
-}
-::v-deep(.ant-btn-primary:focus) {
-  box-shadow: 0 0 0 2px rgba(79, 70, 229, 0.3) !important;
-  outline: none;
-}
 
-/* 加载状态动画优化 */
-::v-deep(.ant-btn-loading .ant-btn-loading-icon) {
-  margin-right: 8px !important;
-}
+@media (max-height: 600px) {
+  .login-card {
+    padding-top: 26px;
+    padding-bottom: 26px;
+  }
 
-/* 弹窗样式美化 */
-::v-deep(.forgot-modal .ant-modal-header) {
-  border-radius: 12px 12px 0 0;
-  background: #f9fafb;
-  border-bottom: 1px solid #e5e7eb;
-}
-::v-deep(.forgot-modal .ant-modal-title) {
-  color: #1f2937;
-  font-weight: 600;
-  font-size: 16px;
-}
-::v-deep(.forgot-modal .ant-modal-body) {
-  padding: 16px 20px;
-}
-::v-deep(.forgot-modal .ant-modal-content) {
-  border-radius: 12px;
-  box-shadow: 0 20px 25px -5px rgb(0 0 0 / 0.1), 0 8px 10px -6px rgb(0 0 0 / 0.1);
-  overflow: hidden;
-}
+  .brand-block {
+    margin-bottom: 20px;
+  }
 
-/* 防止点击闪烁和触摸高亮 */
-* {
-  -webkit-tap-highlight-color: transparent;
-  tap-highlight-color: transparent;
-}
+  .brand-logo {
+    width: 70px;
+    height: 70px;
+    margin-bottom: 10px;
+  }
 
-/* 平滑滚动 */
-html {
-  scroll-behavior: smooth;
-  overflow-x: hidden; /* 防止移动端横向滚动 */
+  .brand-title {
+    font-size: 26px;
+  }
+
+  .brand-subtitle {
+    margin-top: 6px;
+  }
+
+  .form-item {
+    margin-bottom: 12px;
+  }
+
+  .login-input,
+  .login-submit {
+    height: 46px;
+  }
+
+  .form-options {
+    margin-bottom: 16px;
+  }
 }
 </style>

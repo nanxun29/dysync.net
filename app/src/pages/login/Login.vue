@@ -22,7 +22,9 @@
       </div>
     </div>
 
-    <login-box class="login-panel" @success="onLoginSuccess" @failure="onLoginFail" />
+    <div class="login-panel">
+      <login-box @success="onLoginSuccess" @failure="onLoginFail" />
+    </div>
 
     <a-modal
       v-model:visible="databaseGuideVisible"
@@ -161,14 +163,18 @@ function onLoginFail(reason: string, fields: any) {
   inset: 0;
   z-index: 0;
   display: flex;
+  flex-direction: column;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-start;
   box-sizing: border-box;
   width: 100%;
   height: 100vh;
   height: 100dvh;
+  height: var(--app-viewport-height, 100dvh);
   padding: 28px;
-  overflow: hidden;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
   color: #f8fafc;
   background: radial-gradient(circle at 50% 18%, rgba(41, 98, 171, 0.2), transparent 34%),
     radial-gradient(circle at 50% 88%, rgba(23, 77, 139, 0.22), transparent 38%),
@@ -195,10 +201,10 @@ function onLoginFail(reason: string, fields: any) {
     content: '';
     position: absolute;
     left: 50%;
-    bottom: -190px;
+    bottom: 0;
     z-index: -2;
     width: min(860px, 78vw);
-    height: 330px;
+    height: 140px;
     pointer-events: none;
     border-radius: 50%;
     transform: translateX(-50%);
@@ -343,14 +349,18 @@ function onLoginFail(reason: string, fields: any) {
 .login-panel {
   position: relative;
   z-index: 2;
+  flex: 0 0 auto;
+  width: 100%;
+  max-width: 430px;
+  min-width: 0;
+  margin-block: auto;
 }
 
 .login-page-tip {
-  position: absolute;
-  left: 50%;
-  bottom: 18px;
+  position: relative;
   z-index: 2;
-  transform: translateX(-50%);
+  flex: 0 0 auto;
+  margin-top: 24px;
   color: rgba(148, 163, 184, 0.52);
   font-size: 12px;
   letter-spacing: 0.14em;
@@ -367,12 +377,13 @@ function onLoginFail(reason: string, fields: any) {
 @media (max-width: 767.98px) {
   .login-page {
     padding: 16px;
+    padding-top: max(16px, env(safe-area-inset-top));
+    padding-bottom: max(16px, env(safe-area-inset-bottom));
     background: radial-gradient(circle at 50% 18%, rgba(42, 112, 190, 0.2), transparent 38%),
       linear-gradient(180deg, #07111f 0%, #09172a 100%);
   }
 
   .login-page-tip {
-    bottom: 10px;
     font-size: 10px;
   }
 }
