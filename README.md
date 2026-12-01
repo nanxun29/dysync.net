@@ -42,6 +42,8 @@
 
 ## GitHub Actions 构建与发布
 
+仅构建时，在 **Actions → Build packages → Run workflow** 选择分支并填写版本号。该流程验证 Docker amd64/arm64 镜像及飞牛 amd64 安装包的启动，将镜像归档、FPK 和校验文件保存为 Actions 产物 7 天，不创建版本标签、不正式发布，也不上传腾讯云或 OpenList。
+
 新增的 [release.yml](.github/workflows/release.yml) 在推送版本标签（例如 `v1.2.3`）时自动运行，也可在 **Actions → Build and publish release → Run workflow** 中选择分支并填写 `1.2.3`。手动运行会在所有构建通过后，为所选提交创建对应版本标签。工作流需先进入默认分支，才能从 Actions 页面手动运行。
 
 版本只接受三段非负整数，不带前导零或预发布后缀；每段不超过 65534，以兼容 .NET 程序集版本。发布版本会注入程序集、运行配置和 FPK 清单，不必为每次发布手动修改仓库中的版本文件。

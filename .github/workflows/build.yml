@@ -1,0 +1,107 @@
+name: Build packages
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Build version, e.g. 0.3.10 (no publication or tag creation)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  PACKAGE_VERSION: ${{ inputs.version }}
+
+jobs:
+  docker:
+    name: Docker ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v6
+      - name: Validate version and resolve build timestamp
+        id: metadata
+        run: |
+          python3 -c 'import os; from scripts.release import version_tuple; version_tuple(os.environ["PACKAGE_VERSION"])'
+          echo "epoch=$(git show -s --format=%ct HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v4
+      - name: Build image without publishing
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: Dockerfile
+          platforms: linux/${{ matrix.arch }}
+          load: true
+          push: false
+          tags: dysync-build:${{ inputs.version }}-${{ matrix.arch }}
+          provenance: false
+          sbom: false
+          build-args: |
+            APP_VERSION=${{ inputs.version }}
+            SOURCE_DATE_EPOCH=${{ steps.metadata.outputs.epoch }}
+            VITE_BUILD_TIMESTAMP=${{ steps.metadata.outputs.epoch }}000
+          cache-from: type=gha,scope=packages-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=packages-${{ matrix.arch }}
+      - name: Verify startup, version and restart
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: bash scripts/smoke-docker-image.sh "dysync-build:$PACKAGE_VERSION-$ARCH" "$ARCH" "$PACKAGE_VERSION"
+      - name: Export image
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          mkdir -p artifacts
+          docker save "dysync-build:$PACKAGE_VERSION-$ARCH" | gzip -1 > "artifacts/dysync-$PACKAGE_VERSION-$ARCH.tar.gz"
+          (cd artifacts && sha256sum ./*.tar.gz > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: docker-${{ matrix.arch }}
+          path: artifacts/
+          compression-level: 0
+          retention-days: 7
+
+  fpk:
+    name: fnOS amd64
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      - name: Validate version and resolve build timestamp
+        run: |
+          python3 -c 'import os; from scripts.release import version_tuple; version_tuple(os.environ["PACKAGE_VERSION"])'
+          echo "SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD)" >> "$GITHUB_ENV"
+          echo "PACKAGE_ASSEMBLY_VERSION=$PACKAGE_VERSION.0" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 6.0.x
+      - name: Install media tools
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Build package
+        run: |
+          npx --yes pnpm@10.15.0 --dir app install --frozen-lockfile
+          bash scripts/build-fnos-package.sh artifacts
+      - name: Verify package and startup
+        run: |
+          (cd artifacts && sha256sum --check "dy.net-$PACKAGE_VERSION-x86_64.fpk.sha256")
+          bash scripts/verify-fnos-package.sh "artifacts/dy.net-$PACKAGE_VERSION-x86_64.fpk" "$PACKAGE_VERSION"
+          bash scripts/smoke-fnos-package.sh "artifacts/dy.net-$PACKAGE_VERSION-x86_64.fpk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fnos-amd64
+          path: |
+            artifacts/*.fpk
+            artifacts/*.sha256
+          retention-days: 7
