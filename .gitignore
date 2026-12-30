@@ -19,3 +19,7 @@ data1
 /db
 __pycache__/
 *.py[cod]
+/.work
+output
+/tools/douyin-cookie/
+tools

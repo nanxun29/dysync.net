@@ -56,11 +56,9 @@ test('live monitoring and email notification stay per-blogger and touch friendly
   assert.match(follow, /每 5 分钟自动检查/);
   assert.match(follow, /\.live-monitor-row[\s\S]*?min-height:\s*44px/);
   assert.match(follow, /\.live-refresh-btn[\s\S]*?width:\s*44px/);
-  assert.match(follow, /@media \(max-width:\s*768px\)[\s\S]*?\.card-main-content\s*\{[\s\S]*?display:\s*grid/);
-  assert.match(follow, /\.card-content\s*\{[\s\S]*?display:\s*contents/);
-  assert.match(follow, /\.live-monitor-row\s*\{[\s\S]*?grid-column:\s*1 \/ -1/);
-  assert.match(follow, /\.card-path-sync-container\s*\{[\s\S]*?grid-template-columns:\s*minmax\(0, 1fr\) max-content/);
-  assert.match(follow, /\.sync-switch-wrapper\s*\{[\s\S]*?flex-shrink:\s*0/);
+  assert.match(follow, /class="follow-record-table"/);
+  assert.match(follow, /class="live-monitor-cell"/);
+  assert.match(follow, /@media [(]max-width: *768px[)][^]*?[.]live-monitor-row *[{][^]*?min-height: *44px/);
   assert.match(settings, /邮箱通知/);
   assert.match(settings, /发送测试邮件/);
   assert.match(settings, /SSL\/TLS（常用 465）/);

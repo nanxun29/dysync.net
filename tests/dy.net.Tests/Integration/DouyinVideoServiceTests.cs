@@ -8,6 +8,32 @@ namespace dy.net.tests.Integration;
 
 public class DouyinVideoServiceTests : SqliteTestBase
 {
+    [Fact]
+    public async Task ReDownloadRestartsCustomFolderScanBeforeDefaultCollectCanDownload()
+    {
+        var source = Path.GetTempFileName();
+        try
+        {
+            var service = CreateService();
+            var video = MakeVideo(910);
+            video.VideoSavePath = source;
+            Assert.True(await service.BatchInsertOrUpdate(new() { video }));
+            await Db.Insertable(new DouyinCollectCate
+            {
+                Id = "folder", CookieId = video.CookieId, XId = "remote", Name = "test", Sync = true,
+                CateType = VideoTypeEnum.dy_custom_collect, AutoExportAudio = true,
+                SyncBoundaryAwemeId = "old", SyncHistoryComplete = true, SyncReadyForDefault = true
+            }).ExecuteCommandAsync();
+            Assert.True(await service.ReDownloadViedoAsync(new() { Ids = new() { video.Id } }));
+            var category = await Db.Queryable<DouyinCollectCate>().InSingleAsync("folder");
+            Assert.Null(category.SyncBoundaryAwemeId);
+            Assert.False(category.SyncHistoryComplete);
+            Assert.False(category.SyncReadyForDefault);
+            Assert.True(category.AutoExportAudio);
+        }
+        finally { File.Delete(source); }
+    }
+
     public DouyinVideoServiceTests()
     {
         // 生产环境在启动阶段（Program.cs InitializeDatabaseAsync）初始化统计行；
@@ -43,6 +69,26 @@ public class DouyinVideoServiceTests : SqliteTestBase
         CookieId = "ck1"
     };
 
+    [Fact]
+    public async Task CollectionPromotionUpdatesCategoryWithoutChangingIdentity()
+    {
+        var service = CreateService();
+        var old = MakeVideo(80);
+        Assert.True(await service.BatchInsertOrUpdate(new() { old }));
+        var updated = MakeVideo(80);
+        updated.Id = "new-attempt";
+        updated.ViedoType = VideoTypeEnum.dy_custom_collect;
+        updated.CateId = "folder-1";
+        updated.CateXId = "dy-folder-1";
+        updated.VideoSavePath = "/custom/folder/video.mp4";
+        Assert.True(await service.BatchInsertOrUpdate(new() { updated, updated }));
+        var saved = await Db.Queryable<DouyinVideo>().SingleAsync(x => x.AwemeId == old.AwemeId);
+        Assert.Equal(old.Id, saved.Id);
+        Assert.Equal(updated.CateId, saved.CateId);
+        Assert.Equal(updated.CateXId, saved.CateXId);
+        Assert.Equal(updated.VideoSavePath, saved.VideoSavePath);
+        Assert.Equal(VideoTypeEnum.dy_custom_collect, saved.ViedoType);
+    }
     [Fact]
     public async Task BatchInsertOrUpdate_EmptyList_ReturnsTrue()
     {

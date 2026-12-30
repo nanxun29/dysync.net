@@ -144,7 +144,7 @@ public class WorkReplacementTests
         host.Database.CodeFirst.InitTables(typeof(DouyinVideoStatistic), typeof(DouyinVideoCategoryStatistic), typeof(DouyinVideoAuthorStatistic));
         var (video, job) = await SeedAsync(host);
         var statistics = new DouyinVideoStatisticsService(host.Database);
-        await statistics.EnsureInitializedAsync();
+        await statistics.RebuildAsync();
         var before = await statistics.GetStaticsAsync();
         var service = new WorkReplacementService(host.Database, new Source { Work = Work() }, new Media(),
             new MediaStorageRouter(new LocalMediaStorage(), host.WebDav, host.OpenList), new DouyinCommonService(host.Database), statistics: statistics);

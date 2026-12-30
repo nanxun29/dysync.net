@@ -7,6 +7,14 @@ namespace dy.net.model.entity
 {
 
     [SugarTable(TableName = "dy_collect_video")]
+    [SugarIndex("idx_dy_collect_video_aweme_id", nameof(AwemeId), OrderByType.Asc)]
+    [SugarIndex("idx_dy_collect_video_sync_time", nameof(SyncTime), OrderByType.Desc)]
+    [SugarIndex("idx_dy_collect_video_type_sync", nameof(ViedoType), OrderByType.Asc, nameof(SyncTime), OrderByType.Desc)]
+    [SugarIndex("idx_dy_collect_video_cookie_sync", nameof(CookieId), OrderByType.Asc, nameof(SyncTime), OrderByType.Desc)]
+    [SugarIndex("idx_dy_collect_video_type_cookie_sync", nameof(ViedoType), OrderByType.Asc, nameof(CookieId), OrderByType.Asc, nameof(SyncTime), OrderByType.Desc)]
+    [SugarIndex("idx_dy_collect_video_category", nameof(CateId), OrderByType.Asc, nameof(CateXId), OrderByType.Asc, nameof(ViedoType), OrderByType.Asc)]
+    [SugarIndex("idx_dy_collect_video_author_title_time", nameof(AuthorId), OrderByType.Asc, nameof(ViedoType), OrderByType.Asc, nameof(VideoTitleSimplify), OrderByType.Asc, nameof(CreateTime), OrderByType.Desc)]
+    [SugarIndex("idx_dy_collect_video_dy_user_id", nameof(DyUserId), OrderByType.Asc)]
     public class DouyinVideo
     {
         /// <summary>
@@ -128,6 +136,12 @@ namespace dy.net.model.entity
         /// </summary>
         [SugarColumn(IsNullable = true)]
         public long FileSize { get; set; }
+
+        [SugarColumn(ColumnDataType = "TEXT", IsNullable = true)]
+        public string SavedFiles { get; set; }
+
+        [SugarColumn(Length = 30, IsNullable = true)]
+        public string FileSizeStatus { get; set; }
 
         /// <summary>
         /// 分辨率（如1920x1080, 3840x2160等）

@@ -8,9 +8,10 @@
         </a-tabs>
       </div>
       <div class="search-area">
-        <label class="filter-switch">未开启<a-switch v-model:checked="quaryData.unOpen" @change="onSyncFilterChange" size="small" /></label>
-        <label class="filter-switch">同步<a-switch v-model:checked="quaryData.openSync" @change="onSyncFilterChange" size="small" /></label>
-        <label class="filter-switch">全同步<a-switch v-model:checked="quaryData.fullSync" @change="onSyncFilterChange" size="small" /></label>
+
+        仅显示未开启同步的<a-switch v-model:checked="quaryData.unOpen" @change="onSyncFilterChange" size="small" />
+        显示已开启同步的<a-switch v-model:checked="quaryData.openSync" @change="onSyncFilterChange" size="small" />
+        显示已开启全同步的<a-switch v-model:checked="quaryData.fullSync" @change="onSyncFilterChange" size="small" />
         <!-- 搜索按钮 -->
         <a-button type="default" class="search-btn" @click="toggleSearchInput">
           <CloseOutlined v-if="searchInputVisible" />
@@ -18,178 +19,121 @@
         </a-button>
         <transition name="search-input-fade">
           <div v-if="searchInputVisible" class="search-input-wrapper">
-            <a-input v-model:value="quaryData.followUserName" placeholder="输入博主用户名或抖音号，按回车" allow-clear @pressEnter="handleSearch" class="search-input" ref="searchInputRef" />
+            <AuthorAutocomplete v-model:value="quaryData.followUserName" source="follows" :account-id="activeTabKey" placeholder="输入博主名称或抖音号" @pressEnter="handleSearch" class="search-input" ref="searchInputRef" />
           </div>
         </transition>
-        <a-button type="primary" class="sync-btn" @click="handleAdd" :disabled="isAddDisabled">
-          <PlusOutlined />
-          <span class="sync-btn-text">新增</span>
+        <a-button class="sync-btn follow-query-btn" @click="handleSearch" :loading="loading">
+          <SearchOutlined />
+          <span class="sync-btn-text">查询</span>
         </a-button>
-        <a-button class="sync-btn" @click="handleRefreshFollowList" :loading="isFollowListSyncing" :disabled="isFollowVideoSyncing">
+        <a-button class="sync-btn" @click="handleRefreshFollowList" :loading="isFollowListSyncing" :disabled="isSyncDisabled">
           <SyncOutlined />
           <span class="sync-btn-text">刷新列表</span>
         </a-button>
-        <a-button type="danger" class="sync-btn" @click="handleSyncFollowVideos" :loading="isFollowVideoSyncing" :disabled="isFollowListSyncing">
-          <VideoCameraOutlined />
-          <span class="sync-btn-text">同步视频</span>
+        <a-button type="primary" class="sync-btn follow-add-btn" @click="handleAdd" :disabled="isAddDisabled">
+          <PlusOutlined />
+          <span class="sync-btn-text">新增</span>
+        </a-button>
+        <!-- 同步按钮（请求期间禁用） -->
+        <a-button type="danger" class="sync-btn" @click="handleSyncAll" :disabled="isSyncDisabled">
+          <SyncOutlined />
+          <span class="sync-btn-text">立即同步</span>
         </a-button>
       </div>
     </div>
-    <!-- 卡片列表区域 -->
-    <div ref="cardListRef" class="card-list-container" @scroll.passive="handleScroll">
-      <a-card v-for="(item, index) in currentTabData" :key="item.id" :data-key="item.id" class="custom-card" :bordered="true" :hoverable="true" :class="{ 'no-followed-card': item.isNoFollowed }">
-        <div class="card-inner">
-          <!-- 非关注标记 -->
-          <!-- <div v-if="item.isNoFollowed" class="no-followed-tag">
-            非关注
-          </div> -->
-
-          <div class="card-switch">
-            <a-switch v-model:checked="item.openSync" @change="(checked) => handleSwitchChange(item, checked)" checked-children="开" un-checked-children="关" />
-          </div>
-
-          <div class="card-main-content">
-            <div class="avatar-wrapper" @click="goDouyinUp(item)">
-              <a-avatar shape="circle" size="large" :src="item.uperAvatar" v-if="item.uperAvatar" />
-              <a-avatar shape="circle" size="large" v-else class="avatar-placeholder">
-                {{ item.uperName.charAt(0) }}
-              </a-avatar>
+    <a-table class="follow-record-table" size="small" bordered row-key="id" :columns="followColumns" :data-source="currentTabData" :pagination="followPagination" :loading="loading" table-layout="fixed" :scroll="{ x: 1440 }" @change="changeFollowPage">
+      <template #bodyCell="{ column, record: item }">
+        <div v-if="column.key === 'author'" class="follow-author">
+          <button type="button" class="follow-avatar" @click="goDouyinUp(item)" :aria-label="`打开${item.uperName}的抖音主页`" title="打开抖音主页">
+            <a-avatar :size="30" :src="item.uperAvatar || undefined">{{ item.uperName?.charAt(0) }}</a-avatar>
+          </button>
+          <div class="follow-author-info">
+            <div class="follow-author-title">
+              <button type="button" class="follow-author-name" @click="goToRecordPage(item)" :title="`查看${item.uperName}的全部记录`">{{ item.uperName }}</button>
+              <span v-if="item.isNoFollowed" class="follow-manual-badge">非关注</span>
             </div>
-            <div class="card-content">
-              <div class="card-name">
-                <!-- 博主姓名增加点击跳转 -->
-                <span class="author-name-link" @click="goToRecordPage(item)" :title="'查看该博主的全部记录'">
-                  {{ item.uperName }}
-                </span>
-                <span style="font-size:12px;">{{item.douyinNo?`(${item.douyinNo})`:''}}</span>
-                <!-- 非关注小标记 -->
-                <span v-if="item.isNoFollowed" class="no-followed-badge">非关注</span>
-                <a-button type="link" size="small" class="videos-btn" @click.stop="viewVideos(item)" title="查看该博主已同步的视频">
-                  <VideoCameraOutlined />视频
-                </a-button>
-                <!-- 删除按钮（仅非关注项显示，放在名字+非关注后面）v-if="item.isNoFollowed"  -->
-                <a-button type="text" class="delete-btn" @click="(e) => { e.stopPropagation(); handleDeleteItem(item); }" :disabled="item.isSaving" title="删除博主">
-                  <close-outlined />
-                </a-button>
-              </div>
-              <!-- 签名多行显示：高度控制 + 溢出截断 + Tooltip气泡 -->
-              <div class="card-desc">
-                <a-tooltip placement="top" :title="item.signature || '无签名'">
-                  <span class="signature-text">
-                    {{ truncateText(item.signature || '无签名', 30) }}
-                  </span>
-                </a-tooltip>
-              </div>
-              <div class="live-monitor-row">
-                <div class="live-monitor-control">
-                  <span class="live-monitor-label">直播监测</span>
-                  <a-switch
-                    v-model:checked="item.liveMonitorEnabled"
-                    size="small"
-                    :loading="item.isLiveSaving"
-                    :disabled="item.isLiveSaving || item.isLiveRefreshing"
-                    @change="(checked) => handleLiveMonitorChange(item, checked)"
-                  />
-                </div>
-                <template v-if="item.liveMonitorEnabled">
-                  <div class="live-email-control">
-                    <span>开播邮件</span>
-                    <a-switch
-                      v-model:checked="item.liveEmailNotificationEnabled"
-                      size="small"
-                      :loading="item.isLiveEmailSaving"
-                      :disabled="item.isLiveSaving || item.isLiveEmailSaving"
-                      @change="(checked) => handleLiveEmailChange(item, checked)"
-                    />
-                  </div>
-                  <a-tooltip :title="liveStatusTooltip(item)">
-                    <button
-                      type="button"
-                      class="live-status-badge"
-                      :class="liveStatusClass(item)"
-                      :disabled="item.liveStatus !== 2 || item.liveStatusStale || !!item.liveCheckError"
-                      @click.stop="openLiveRoom(item)"
-                    >
-                      <span v-if="item.liveStatus === 2" class="live-dot"></span>
-                      {{ liveStatusText(item) }}
-                    </button>
-                  </a-tooltip>
-                  <a-button
-                    type="text"
-                    class="live-refresh-btn"
-                    :loading="item.isLiveRefreshing"
-                    :disabled="item.isLiveSaving || item.isLiveRefreshing"
-                    title="立即刷新直播状态"
-                    @click.stop="refreshLiveStatus(item)"
-                  >
-                    <ReloadOutlined />
-                  </a-button>
-                  <span v-if="item.liveStatusUpdatedAt" class="live-checked-time">
-                    {{ formatLiveTime(item.liveStatusUpdatedAt) }}
-                  </span>
-                </template>
-                <span v-else class="live-monitor-hint">独立于视频同步</span>
-              </div>
-              <div class="card-path-sync-container">
-                <template v-if="!item.openSync">
-                  <span class="path-placeholder"></span>
-                </template>
-                <template v-else>
-                  <div class="path-area">
-                    <template v-if="item.isEditing">
-                      <div class="edit-input-group">
-                        <!-- 输入框禁用：item.isSaving 为 true 时 -->
-                        <a-input v-model:value="item.savePath" placeholder="请输入文件夹名称" @keypress.enter="() => handleSavePath(item)" maxlength="30" :disabled="item.isSaving" />
-                        <!-- 保存按钮禁用：item.isSaving 为 true 时 -->
-                        <a-button type="text" class="edit-btn" @click="() => handleSavePath(item)" :disabled="item.isSaving">
-                          <SaveOutlined />
-                        </a-button>
-                      </div>
-                    </template>
-                    <template v-else>
-                      <span class="path-text" :class="{ 'path-empty': !item.savePath }">
-                        {{ item.savePath || '默认用博主名字' }}
-                      </span>
-                      <!-- 编辑按钮禁用：item.isSaving 为 true 时 -->
-                      <a-button type="text" class="edit-btn" @click="() => handleEditPath(item)" title="编辑文件夹名称" :disabled="item.isSaving">
-                        <EditOutlined />
-                      </a-button>
-                    </template>
-                  </div>
-                  <div class="sync-switch-wrapper original-quality-switch">
-                    <span class="sync-label">原画</span>
-                    <a-switch v-model:checked="item.downloadOriginalQuality" size="small" @change="(checked) => handleOriginalQualityChange(item, checked)" />
-                  </div>
-                  <div class="sync-switch-wrapper">
-                    <span class="sync-label">全量</span>
-                    <a-switch v-model:checked="item.fullSync" size="small" @change="(checked) => handleSyncChange(item, checked)" />
-                  </div>
-                </template>
-              </div>
-            </div>
+            <span class="follow-account-number">{{ item.douyinNo || '未设置抖音号' }}</span>
           </div>
         </div>
-      </a-card>
-
-      <!--
-        无限滚动哨兵：
-        IntersectionObserver 同时兼容“容器内部滚动”和“页面滚动”。
-        scroll 事件仍保留，作为旧浏览器和特殊布局的兜底。
-      -->
-      <div v-show="hasMore && !noMoreData" ref="loadMoreSentinelRef" class="load-more-sentinel" aria-hidden="true"></div>
-
-      <!-- 加载状态 -->
-      <div v-if="loading" class="loading-container">
-        <a-spin size="middle" />
-        <span class="loading-text">加载中...</span>
-      </div>
-      <!-- 无更多数据 -->
-      <div v-if="noMoreData && followData.length > 0" class="no-more-container">暂无更多数据</div>
-      <!-- 空状态 -->
-      <div v-if="followData.length === 0 && !loading" class="empty-container">
-        <Empty description="暂无关注用户" />
-      </div>
-    </div>
+        <div v-else-if="column.key === 'signature'" class="follow-signature">
+          <a-tooltip placement="top" :title="item.signature || '无签名'"><span>{{ item.signature || '无签名' }}</span></a-tooltip>
+        </div>
+        <div v-else-if="column.key === 'folder'" class="follow-folder">
+          <template v-if="item.openSync">
+            <div v-if="item.isEditing" class="edit-input-group">
+              <a-input v-model:value="item.savePath" placeholder="请输入文件夹名称" @keypress.enter="() => handleSavePath(item)" maxlength="30" :disabled="item.isSaving" />
+              <a-button type="text" @click="() => handleSavePath(item)" :disabled="item.isSaving" title="保存文件夹名称" aria-label="保存文件夹名称"><SaveOutlined /></a-button>
+            </div>
+            <template v-else>
+              <span class="follow-folder-text" :title="item.savePath || '默认用博主名字'">{{ item.savePath || '默认用博主名字' }}</span>
+              <a-button type="text" @click="() => handleEditPath(item)" title="编辑文件夹名称" :disabled="item.isSaving" aria-label="编辑文件夹名称"><EditOutlined /></a-button>
+            </template>
+          </template>
+          <span v-else class="follow-muted">—</span>
+        </div>
+        <template v-else-if="column.key === 'quality'">
+          <a-switch v-if="item.openSync" v-model:checked="item.downloadOriginalQuality" size="small" @change="(checked) => handleOriginalQualityChange(item, checked)" :aria-label="`${item.uperName}原画下载`" />
+          <span v-else class="follow-muted">—</span>
+        </template>
+        <template v-else-if="column.key === 'fullSync'">
+          <a-switch v-if="item.openSync" v-model:checked="item.fullSync" size="small" @change="(checked) => handleSyncChange(item, checked)" :aria-label="`${item.uperName}全量同步`" />
+          <span v-else class="follow-muted">—</span>
+        </template>
+        <div v-else-if="column.key === 'live'" class="live-monitor-cell">
+          <div class="live-monitor-control">
+            <span class="live-monitor-label">直播监测</span>
+            <a-switch
+              v-model:checked="item.liveMonitorEnabled"
+              size="small"
+              :loading="item.isLiveSaving"
+              :disabled="item.isLiveSaving || item.isLiveRefreshing"
+              @change="(checked) => handleLiveMonitorChange(item, checked)"
+            />
+          </div>
+          <div v-if="item.liveMonitorEnabled" class="live-monitor-row">
+            <div class="live-email-control">
+              <span>开播邮件</span>
+              <a-switch
+                v-model:checked="item.liveEmailNotificationEnabled"
+                size="small"
+                :loading="item.isLiveEmailSaving"
+                :disabled="item.isLiveSaving || item.isLiveEmailSaving"
+                @change="(checked) => handleLiveEmailChange(item, checked)"
+              />
+            </div>
+            <a-tooltip :title="liveStatusTooltip(item)">
+              <button
+                type="button"
+                class="live-status-badge"
+                :class="liveStatusClass(item)"
+                :disabled="item.liveStatus !== 2 || item.liveStatusStale || !!item.liveCheckError"
+                @click.stop="openLiveRoom(item)"
+              >
+                <span v-if="item.liveStatus === 2" class="live-dot"></span>
+                {{ liveStatusText(item) }}
+              </button>
+            </a-tooltip>
+            <a-button
+              type="text"
+              class="live-refresh-btn"
+              :loading="item.isLiveRefreshing"
+              :disabled="item.isLiveSaving || item.isLiveRefreshing"
+              title="立即刷新直播状态"
+              aria-label="立即刷新直播状态"
+              @click.stop="refreshLiveStatus(item)"
+            >
+              <ReloadOutlined />
+            </a-button>
+            <span v-if="item.liveStatusUpdatedAt" class="live-checked-time">
+              {{ formatLiveTime(item.liveStatusUpdatedAt) }}
+            </span>
+          </div>
+        </div>
+        <a-switch v-else-if="column.key === 'sync'" v-model:checked="item.openSync" @change="(checked) => handleSwitchChange(item, checked)" checked-children="开" un-checked-children="关" :aria-label="`${item.uperName}同步开关`" />
+        <a-button v-else-if="column.key === 'action'" type="text" danger @click="handleDeleteItem(item)" :disabled="item.isSaving" title="删除博主" aria-label="删除博主"><DeleteOutlined /></a-button>
+      </template>
+      <template #emptyText>暂无关注用户</template>
+    </a-table>
 
     <a-modal
       v-model:visible="addModalVisible"
@@ -309,10 +253,11 @@
 
 <script lang="ts" setup>
 import { ref, computed, onMounted, onUnmounted, UnwrapRef, reactive, nextTick, Ref } from 'vue';
-import { useRouter } from 'vue-router';
 import { message, Spin, Empty, Tooltip, Modal, Form, FormInstance, Popconfirm } from 'ant-design-vue';
 import { useApiStore } from '@/store';
+import AuthorAutocomplete from '@/components/AuthorAutocomplete.vue';
 // 顶部新增导入
+import { useRouter } from 'vue-router';
 import { useRouteParamStore } from '@/store/routeParam';
 import {
   CloseOutlined,
@@ -322,11 +267,8 @@ import {
   SaveOutlined,
   EditOutlined,
   DeleteOutlined,
-  VideoCameraOutlined,
   ReloadOutlined,
 } from '@ant-design/icons-vue';
-
-const router = useRouter();
 
 // 类型定义
 interface TabItem {
@@ -353,9 +295,9 @@ interface FollowItem {
   isEditing: boolean;
   isSaving?: boolean;
   uperId?: string; // 原userId改为uperId
-  secUid?: string;
   douyinNo?: string;
   isNoFollowed: boolean; // 新增：是否为非关注博主
+  secUid?: string;
   liveMonitorEnabled: boolean;
   liveStatus: number;
   liveRoomId?: string;
@@ -423,20 +365,15 @@ const followData = ref<FollowItem[]>([]);
 
 // 状态变量
 const loading = ref(false);
-const noMoreData = ref(false);
-const hasMore = ref(true);
-const searchInputVisible = ref(false);
-const searchInputRef = ref<HTMLInputElement | null>(null);
-const isFollowListSyncing = ref(false);
-const isFollowVideoSyncing = ref(false);
+const searchInputVisible = ref(true);
+const searchInputRef = ref<{ focus: () => void } | null>(null);
+const isSyncDisabled = ref(false);
 const isAddDisabled = ref(false);
-let liveStatusTimer: number | undefined;
 
-// 无限滚动相关 DOM 与观察器
-const cardListRef = ref<HTMLDivElement | null>(null);
-const loadMoreSentinelRef = ref<HTMLDivElement | null>(null);
-let loadMoreObserver: IntersectionObserver | null = null;
-let deferredLoadTimer: ReturnType<typeof setTimeout> | null = null;
+let followRequestId = 0;
+let liveStatusTimer: number | undefined;
+const followTotal = ref(0);
+const isFollowListSyncing = ref(false);
 
 // 新增表单相关
 const addModalVisible = ref(false);
@@ -475,6 +412,7 @@ const addFormRules = ref({
   savePath: [{ max: 20, message: '文件夹名称长度不能超过20个字符', trigger: 'blur' }],
 });
 
+const router = useRouter();
 const paramStore = useRouteParamStore();
 // 新增：跳转记录页并携带博主名称
 const goToRecordPage = (item: FollowItem) => {
@@ -493,8 +431,8 @@ const addFormErrors = ref({
 
 // 搜索参数
 const quaryData: UnwrapRef<QuaryParam> = reactive({
-  pageIndex: 0,
-  pageSize: 20,
+  pageIndex: 1,
+  pageSize: 10,
   followUserName: null,
   mySelfId: '',
   openSync: false,
@@ -527,39 +465,19 @@ const canSubmitAdd = computed(() => {
 });
 
 // 生命周期 - 挂载时初始化
-onMounted(async () => {
-  quaryData.pageIndex = 0;
-
-  // 等待列表 DOM 挂载后启用底部哨兵。
-  await nextTick();
-  setupLoadMoreObserver();
-
+onMounted(() => {
   initData();
   liveStatusTimer = window.setInterval(refreshLoadedLiveStatuses, 60_000);
 });
-
-const onSyncFilterChange = () => {
-  resetPagingState();
-  initData();
-};
-
-// 生命周期 - 卸载时释放观察器和延迟任务
 onUnmounted(() => {
-  loadMoreObserver?.disconnect();
-  loadMoreObserver = null;
-
-  if (deferredLoadTimer) {
-    clearTimeout(deferredLoadTimer);
-    deferredLoadTimer = null;
-  }
+  followRequestId++;
   if (liveStatusTimer !== undefined) window.clearInterval(liveStatusTimer);
 });
+const onSyncFilterChange = () => { resetPagingState(); void GetFollows(true); };
 
 // 重置分页状态。所有筛选、搜索和 Tab 切换都必须从第一页重新开始。
 const resetPagingState = () => {
-  quaryData.pageIndex = 0;
-  noMoreData.value = false;
-  hasMore.value = true;
+  quaryData.pageIndex = 1;
 };
 
 // 初始化数据（统一入口，避免循环）
@@ -573,8 +491,7 @@ const initData = () => {
       GetFollows(true);
     } else {
       followData.value = [];
-      noMoreData.value = true;
-      hasMore.value = false;
+      followTotal.value = 0;
     }
   });
 };
@@ -587,9 +504,9 @@ const GetCookies = (): Promise<void> => {
       .then((res) => {
         if (res.code === 0) {
           tabList.value = res.data;
-          isAddDisabled.value = tabList.value.length === 0;
-          // 设置默认选中第一个 Tab；已选账号被删除时也自动回到可用账号。
-          if (tabList.value.length > 0 && !tabList.value.some((tab) => tab.key === activeTabKey.value)) {
+          // 当前账号不存在时回退到第一个 Tab，避免列表被旧 key 过滤为空。
+          const currentTabExists = tabList.value.some((tab) => tab.key === activeTabKey.value);
+          if (tabList.value.length > 0 && !currentTabExists) {
             activeTabKey.value = tabList.value[0].key;
           }
         }
@@ -603,127 +520,70 @@ const GetCookies = (): Promise<void> => {
   });
 };
 
-// 当前哨兵接近可视区域时继续加载。
-// 首屏数据不足以形成滚动条时，也会自动补取下一页。
-const scheduleLoadMoreIfNeeded = () => {
-  if (deferredLoadTimer) {
-    clearTimeout(deferredLoadTimer);
-  }
+const followColumns = [
+  { title: '博主', key: 'author', width: 260 },
+  { title: '签名', key: 'signature', ellipsis: true },
+  { title: '保存文件夹', key: 'folder', width: 240 },
+  { title: '原画', key: 'quality', width: 70, align: 'center' as const },
+  { title: '全量', key: 'fullSync', width: 70, align: 'center' as const },
+  { title: '同步', key: 'sync', width: 80, align: 'center' as const },
+  { title: '直播监测', key: 'live', width: 320 },
+  { title: '操作', key: 'action', width: 56, align: 'center' as const },
+];
+const followPagination = computed(() => ({
+  current: quaryData.pageIndex,
+  pageSize: quaryData.pageSize,
+  total: followTotal.value,
+  showSizeChanger: true,
+  pageSizeOptions: ['10', '20', '50', '100'],
+  showTotal: (total: number) => `共 ${total} 条`,
+  disabled: loading.value,
+}));
+function changeFollowPage(page: { current: number; pageSize: number }) {
+  quaryData.pageIndex = page.pageSize === quaryData.pageSize ? page.current : 1;
+  quaryData.pageSize = page.pageSize;
+  void GetFollows();
+}
 
-  deferredLoadTimer = setTimeout(() => {
-    deferredLoadTimer = null;
-
-    if (loading.value || !hasMore.value || noMoreData.value) {
-      return;
-    }
-
-    const sentinel = loadMoreSentinelRef.value;
-    if (!sentinel) {
-      return;
-    }
-
-    const rect = sentinel.getBoundingClientRect();
-    const preloadDistance = 180;
-
-    if (rect.top <= window.innerHeight + preloadDistance) {
-      GetFollows(false);
-    }
-  }, 60);
-};
-
-// 获取关注用户列表
-const GetFollows = (isReset = false) => {
-  if (loading.value) {
-    return;
-  }
-
-  if (!isReset && (!hasMore.value || noMoreData.value)) {
-    return;
-  }
-
-  if (!activeTabKey.value) {
-    return;
-  }
-
-  if (isReset) {
-    resetPagingState();
-    quaryData.mySelfId = activeTabKey.value;
-  }
-
-  const requestedPage = isReset ? 0 : quaryData.pageIndex;
-  const requestParams: QuaryParam = {
-    ...quaryData,
-    pageIndex: requestedPage,
-    mySelfId: activeTabKey.value,
-  };
-
+async function GetFollows(isReset = false): Promise<void> {
+  if (isReset) resetPagingState();
+  const requestId = ++followRequestId;
+  if (!activeTabKey.value) { followData.value = []; followTotal.value = 0; loading.value = false; return; }
+  const params: QuaryParam = { ...quaryData, mySelfId: activeTabKey.value };
   loading.value = true;
-
-  useApiStore()
-    .FollowList(requestParams)
-    .then((res) => {
-      if (res.code !== 0) throw new Error(res.message || '获取关注用户列表失败');
-
-      const rawData = Array.isArray(res.data?.data) ? res.data.data : [];
-      const total = Number(res.data?.total) || 0;
-
-      const formattedData: FollowItem[] = rawData.map((item: FollowItem) => ({
-        ...item,
-        isSaving: false,
-        isEditing: item.isEditing ?? false,
-        uperId: item.uperId || undefined,
-        isNoFollowed: item.isNoFollowed ?? false,
-        liveMonitorEnabled: item.liveMonitorEnabled ?? false,
-        liveStatus: item.liveStatus ?? 0,
-        liveStatusStale: item.liveStatusStale ?? false,
-        isLiveSaving: false,
-        isLiveRefreshing: false,
-        liveEmailNotificationEnabled: item.liveEmailNotificationEnabled ?? false,
-        isLiveEmailSaving: false,
-      }));
-
-      if (isReset) {
-        followData.value = formattedData;
-      } else {
-        const existingKeys = new Set(followData.value.map((item) => item.id));
-        const uniqueNewData = formattedData.filter((item) => !existingKeys.has(item.id));
-        followData.value = [...followData.value, ...uniqueNewData];
-      }
-
-      // 更新当前 Tab 总数。
-      const tabIndex = tabList.value.findIndex((tab) => tab.key === activeTabKey.value);
-      if (tabIndex !== -1) {
-        tabList.value[tabIndex].total = total;
-      }
-
-      const loadedForCurrentTab = followData.value.filter((item) => item.mySelfId === activeTabKey.value).length;
-
-      const reachedTotal = total > 0 && loadedForCurrentTab >= total;
-      const emptyPage = formattedData.length === 0;
-      const shortPage = formattedData.length < requestParams.pageSize;
-
-      noMoreData.value = reachedTotal || emptyPage || shortPage;
-      hasMore.value = !noMoreData.value;
-
-      // 只有本页成功返回后才推进页码，避免请求失败造成跳页。
-      quaryData.pageIndex = requestedPage + 1;
-    })
-    .catch((err) => {
-      console.error('获取关注用户列表异常：', err);
-      message.error(err instanceof Error ? err.message : '网络异常，请重试');
-
-      // 请求失败不直接判定“没有更多”，允许用户继续滚动重试。
-      hasMore.value = true;
-      noMoreData.value = false;
-    })
-    .finally(() => {
-      loading.value = false;
-
-      nextTick(() => {
-        scheduleLoadMoreIfNeeded();
-      });
-    });
-};
+  followData.value = [];
+  try {
+    const response = await useApiStore().FollowList(params);
+    if (requestId !== followRequestId) return;
+    if (response.code !== 0) throw new Error(response.message || '获取关注列表失败');
+    const total = Math.max(0, Number(response.data?.total) || 0);
+    const lastPage = Math.max(1, Math.ceil(total / params.pageSize));
+    if (params.pageIndex > lastPage) {
+      quaryData.pageIndex = lastPage;
+      await GetFollows();
+      return;
+    }
+    followTotal.value = total;
+    followData.value = (Array.isArray(response.data?.data) ? response.data.data : []).map((item: FollowItem) => ({
+      ...item, isSaving: false, isEditing: false, uperId: item.uperId || item.id, isNoFollowed: item.isNoFollowed ?? false,
+      liveMonitorEnabled: item.liveMonitorEnabled ?? false,
+      liveStatus: item.liveStatus ?? 0,
+      liveStatusStale: item.liveStatusStale ?? false,
+      isLiveSaving: false,
+      isLiveRefreshing: false,
+      liveEmailNotificationEnabled: item.liveEmailNotificationEnabled ?? false,
+      isLiveEmailSaving: false,
+    }));
+    if (!params.followUserName && !params.openSync && !params.fullSync && !params.unOpen) {
+      const tab = tabList.value.find(item => item.key === params.mySelfId);
+      if (tab) tab.total = total;
+    }
+  } catch (error: any) {
+    if (requestId === followRequestId) message.error(error?.message || '获取关注列表失败，请重试');
+  } finally {
+    if (requestId === followRequestId) loading.value = false;
+  }
+}
 
 // 切换搜索框显示/隐藏
 const toggleSearchInput = () => {
@@ -737,7 +597,7 @@ const toggleSearchInput = () => {
     // 隐藏时清空搜索条件并重新加载
     if (quaryData.followUserName) {
       quaryData.followUserName = null;
-      quaryData.pageIndex = 0;
+      quaryData.pageIndex = 1;
       GetFollows(true);
     }
   }
@@ -754,7 +614,7 @@ const handleSearch = () => {
 const handleTabChange = (key: string) => {
   activeTabKey.value = key;
   quaryData.mySelfId = key;
-  searchInputVisible.value = false;
+  searchInputVisible.value = true;
   quaryData.followUserName = null;
 
   resetPagingState();
@@ -765,63 +625,6 @@ const handleTabChange = (key: string) => {
 const currentTabData = computed(() => {
   return followData.value.filter((item) => item.mySelfId === activeTabKey.value);
 });
-
-// 统一触发下一页加载。
-const loadNextPage = () => {
-  if (loading.value || !hasMore.value || noMoreData.value) {
-    return;
-  }
-
-  GetFollows(false);
-};
-
-// IntersectionObserver 使用浏览器视口作为 root。
-// 它既能感知 card-list-container 内部滚动，也能兼容窄屏下页面本身滚动。
-const setupLoadMoreObserver = () => {
-  loadMoreObserver?.disconnect();
-
-  if (!('IntersectionObserver' in window)) {
-    return;
-  }
-
-  const sentinel = loadMoreSentinelRef.value;
-  if (!sentinel) {
-    return;
-  }
-
-  loadMoreObserver = new IntersectionObserver(
-    (entries) => {
-      if (entries.some((entry) => entry.isIntersecting)) {
-        loadNextPage();
-      }
-    },
-    {
-      root: null,
-      rootMargin: '0px 0px 180px 0px',
-      threshold: 0.01,
-    }
-  );
-
-  loadMoreObserver.observe(sentinel);
-};
-
-// 滚动事件作为兜底。直接使用事件目标，不再全局 querySelector。
-const handleScroll = (event: Event) => {
-  if (loading.value || !hasMore.value || noMoreData.value) {
-    return;
-  }
-
-  const cardContainer = event.currentTarget as HTMLDivElement | null;
-  if (!cardContainer) {
-    return;
-  }
-
-  const remaining = cardContainer.scrollHeight - cardContainer.scrollTop - cardContainer.clientHeight;
-
-  if (remaining <= 180) {
-    loadNextPage();
-  }
-};
 
 // 开关状态变更（启用/禁用用户）
 const handleSwitchChange = (item: FollowItem, checked: boolean) => {
@@ -847,7 +650,7 @@ const handleEditPath = (item: FollowItem) => {
   // 延迟聚焦输入框
   setTimeout(() => {
     const input = document.querySelector(
-      `.dept-user-card-container .custom-card[data-key="${item.id}"] .edit-input-group .ant-input`
+      `.dept-user-card-container .follow-record-table tr[data-row-key="${item.id}"] .edit-input-group .ant-input`
     ) as HTMLInputElement | null;
     input?.focus();
   }, 100);
@@ -886,6 +689,42 @@ const uploadSyncStatus = (item: FollowItem) => {
     .finally(() => {
       item.isSaving = false;
     });
+};
+
+// 批量同步所有用户
+const handleSyncAll = () => {
+  if (isSyncDisabled.value) return;
+
+  isSyncDisabled.value = true;
+  loading.value = true;
+
+  useApiStore()
+    .StartJobNow()
+    .then((res) => {
+      if (res.code === 0) {
+        message.success('后台开始同步...根据您关注的数量，需要的时间不一定...请耐心等待');
+      } else {
+        message.error('同步失败：' + (res.message || '未知错误'));
+      }
+    })
+    .catch((err) => {
+      console.error('同步异常：', err);
+      message.error('同步失败，请重试');
+    })
+    .finally(() => {
+      isSyncDisabled.value = false;
+      loading.value = false;
+    });
+};
+
+// 工具函数：文本截断，超过指定长度显示省略号
+const truncateText = (text: string, maxLength: number): string => {
+  if (!text) return '';
+  // 计算字符串长度（中文算1个字符）
+  if (text.length <= maxLength) {
+    return text;
+  }
+  return text.slice(0, maxLength) + '...';
 };
 
 const applyLiveStatus = (item: FollowItem, status: Partial<FollowItem>) => {
@@ -1040,43 +879,6 @@ const handleRefreshFollowList = () => {
     });
 };
 
-// 只启动关注博主作品下载任务。
-const handleSyncFollowVideos = () => {
-  if (isFollowVideoSyncing.value) return;
-  isFollowVideoSyncing.value = true;
-  useApiStore()
-    .StartTaskSync('dy_follows')
-    .then((res) => {
-      if (res.code !== 0) {
-        message.error('启动关注视频同步失败：' + (res.message || '未知错误'));
-        return;
-      }
-      Modal.success({
-        title: '关注视频同步已启动',
-        content: `已创建 ${res.data?.count || 1} 个任务，可在任务中心查看实时进度和失败原因。`,
-        okText: '查看任务',
-        onOk: () => router.push('/tasks'),
-      });
-    })
-    .catch((err) => {
-      console.error('启动关注视频同步失败：', err);
-      message.error('启动关注视频同步失败，请重试');
-    })
-    .finally(() => {
-      isFollowVideoSyncing.value = false;
-    });
-};
-
-// 工具函数：文本截断，超过指定长度显示省略号
-const truncateText = (text: string, maxLength: number): string => {
-  if (!text) return '';
-  // 计算字符串长度（中文算1个字符）
-  if (text.length <= maxLength) {
-    return text;
-  }
-  return text.slice(0, maxLength) + '...';
-};
-
 // ===================== 新增功能相关 =====================
 // 打开新增弹窗
 const handleAdd = () => {
@@ -1221,8 +1023,10 @@ const handleAddSubmit = async () => {
     }
     message.success('新增非关注博主成功');
     addModalVisible.value = false;
-    quaryData.pageIndex = 0;
-    GetFollows(true);
+    resetPagingState();
+    void GetFollows(true);
+    const tabIndex = tabList.value.findIndex((tab) => tab.key === activeTabKey.value);
+    if (tabIndex !== -1) tabList.value[tabIndex].total = (tabList.value[tabIndex].total || 0) + 1;
   } catch (error: any) {
     console.error('新增关注博主异常：', error);
     message.error(error?.message ? `新增失败：${error.message}` : '网络异常，请重试');
@@ -1252,7 +1056,8 @@ const handleDeleteItem = (item: FollowItem) => {
           .then((res) => {
             if (res.code === 0) {
               message.success('删除成功！');
-              initData();
+              void GetCookies();
+              void GetFollows();
               resolve(true);
             } else {
               message.error('删除失败：' + (res.message || '未知错误'));
@@ -1277,12 +1082,6 @@ const goDouyinUp = (item: FollowItem) => {
 
   window.open('https://www.douyin.com/user/' + item.secUid, '_blank', 'noopener,noreferrer');
 };
-
-const viewVideos = (item: FollowItem) => {
-  const query: Record<string, string> = { author: item.uperName || '' };
-  if (item.uperId) query.authorId = item.uperId;
-  router.push({ path: '/workplace', query });
-};
 </script>
 
 <style scoped>
@@ -1291,7 +1090,7 @@ const viewVideos = (item: FollowItem) => {
   max-width: 1500px;
   margin: 0 auto;
   padding: 10px;
-  min-height: 100vh;
+  min-height: 0;
 }
 
 .search-tab-container {
@@ -1474,13 +1273,6 @@ const viewVideos = (item: FollowItem) => {
   font-size: 14px !important;
 }
 
-.videos-btn {
-  height: 24px !important;
-  margin-left: 6px;
-  padding: 0 5px !important;
-  vertical-align: middle;
-}
-
 .card-inner {
   position: relative;
   padding: 0px 16px !important;
@@ -1559,111 +1351,6 @@ const viewVideos = (item: FollowItem) => {
   -webkit-box-orient: vertical;
   cursor: pointer;
   word-break: break-all;
-}
-
-.live-monitor-row {
-  display: flex;
-  align-items: center;
-  min-height: 36px;
-  gap: 8px;
-  margin-top: 4px;
-  color: #667085;
-  font-size: 12px;
-}
-
-.live-monitor-control {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
-}
-
-.live-email-control {
-  display: inline-flex;
-  align-items: center;
-  min-height: 32px;
-  gap: 6px;
-  padding-left: 8px;
-  border-left: 1px solid #e5e7eb;
-  white-space: nowrap;
-}
-
-.live-monitor-label {
-  color: #4e5969;
-  font-weight: 500;
-  white-space: nowrap;
-}
-
-.live-monitor-hint,
-.live-checked-time {
-  color: #98a2b3;
-  font-size: 11px;
-  white-space: nowrap;
-}
-
-.live-status-badge {
-  display: inline-flex;
-  align-items: center;
-  min-height: 26px;
-  gap: 5px;
-  padding: 2px 9px;
-  border: 0;
-  border-radius: 999px;
-  font-size: 12px;
-  line-height: 20px;
-  white-space: nowrap;
-  transition: transform 0.15s ease, background-color 0.15s ease;
-}
-
-.live-status-badge.is-live {
-  background: #fff1f0;
-  color: #cf1322;
-  cursor: pointer;
-}
-
-.live-status-badge.is-live:hover {
-  background: #ffccc7;
-  transform: translateY(-1px);
-}
-
-.live-status-badge.is-offline,
-.live-status-badge.is-pending {
-  background: #f2f4f7;
-  color: #667085;
-}
-
-.live-status-badge.is-error {
-  background: #fff7e6;
-  color: #d46b08;
-}
-
-.live-status-badge:disabled {
-  cursor: default;
-}
-
-.live-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: #f5222d;
-  box-shadow: 0 0 0 3px rgba(245, 34, 45, 0.14);
-  animation: live-pulse 1.6s ease-in-out infinite;
-}
-
-@keyframes live-pulse {
-  50% { opacity: 0.45; }
-}
-
-.live-refresh-btn {
-  display: inline-flex !important;
-  align-items: center !important;
-  justify-content: center !important;
-  width: 32px !important;
-  min-width: 32px !important;
-  height: 32px !important;
-  padding: 0 !important;
-  border-radius: 50% !important;
-  color: #667085 !important;
 }
 
 .card-path-sync-container {
@@ -1806,122 +1493,6 @@ const viewVideos = (item: FollowItem) => {
   margin-top: 16px;
 }
 
-.add-mode-tabs {
-  margin-top: -8px;
-}
-
-.lookup-account {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-bottom: 12px;
-  color: #4e5969;
-}
-
-.lookup-account-error {
-  color: #d4380d;
-  font-size: 12px;
-}
-
-.lookup-search-row {
-  display: flex;
-  gap: 10px;
-}
-
-.lookup-search-row .ant-input-affix-wrapper {
-  flex: 1;
-}
-
-.lookup-hint,
-.manual-hint {
-  margin-top: 8px;
-  color: #86909c;
-  font-size: 12px;
-  line-height: 1.5;
-}
-
-.lookup-results {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  max-height: 300px;
-  margin-top: 16px;
-  overflow-y: auto;
-}
-
-.lookup-result-title {
-  color: #4e5969;
-  font-size: 13px;
-}
-
-.lookup-candidate {
-  display: flex;
-  position: relative;
-  align-items: flex-start;
-  gap: 12px;
-  padding: 12px;
-  border: 1px solid #e5e7eb;
-  border-radius: 10px;
-  cursor: pointer;
-  transition: border-color 0.2s, background-color 0.2s;
-}
-
-.lookup-candidate:hover,
-.lookup-candidate:focus-visible {
-  border-color: #91caff;
-  outline: none;
-}
-
-.lookup-candidate.exact {
-  border-color: #91caff;
-  background: #f7fbff;
-}
-
-.lookup-candidate.selected {
-  border-color: #1677ff;
-  box-shadow: 0 0 0 2px rgba(22, 119, 255, 0.12);
-}
-
-.lookup-candidate.disabled {
-  cursor: not-allowed;
-  opacity: 0.58;
-}
-
-.lookup-candidate-main {
-  min-width: 0;
-  flex: 1;
-}
-
-.lookup-candidate-name {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  padding-right: 48px;
-}
-
-.lookup-candidate-meta,
-.lookup-candidate-signature {
-  margin-top: 4px;
-  color: #86909c;
-  font-size: 12px;
-}
-
-.lookup-candidate-signature {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.lookup-selected-mark {
-  position: absolute;
-  top: 12px;
-  right: 12px;
-  color: #1677ff;
-  font-size: 12px;
-}
-
 .form-switch-group {
   display: flex;
   flex-wrap: wrap;
@@ -1945,79 +1516,19 @@ const viewVideos = (item: FollowItem) => {
 
 /* 移动端适配 */
 @media (max-width: 768px) {
-  .dept-user-card-container {
-    min-width: 0;
-    padding: 0;
-  }
-
   .card-list-container {
-    grid-template-columns: minmax(0, 1fr) !important;
-    gap: 12px !important;
-    max-height: none;
-    overflow: visible;
-    padding: 0 0 18px;
+    grid-template-columns: 1fr !important;
+    gap: 20px !important;
+    max-height: calc(100vh - 180px);
   }
 
   .search-tab-container {
-    position: sticky;
-    z-index: 20;
-    top: 0;
     flex-direction: column;
-    align-items: stretch;
-    margin-bottom: 10px;
-    padding: 10px;
-    border: 1px solid var(--mobile-border, #e5e7eb);
-    border-radius: 16px;
-    background: var(--mobile-card, #fff);
-    box-shadow: 0 6px 20px rgba(15, 23, 42, 0.06);
-  }
-
-  .tab-wrapper {
-    width: 100%;
-    overflow: hidden;
-  }
-
-  .custom-tabs :deep(.ant-tabs-nav) {
-    margin-bottom: 8px;
+    align-items: flex-start;
   }
 
   .search-input-wrapper {
     width: 100% !important;
-  }
-
-  .search-area {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    width: 100%;
-    gap: 8px;
-  }
-
-  .filter-switch {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    min-height: 40px;
-    padding: 0 8px;
-    border-radius: 10px;
-    background: #f8f7fc;
-    color: #667085;
-    font-size: 11px;
-  }
-
-  .search-area .search-btn,
-  .search-area .sync-btn {
-    width: 100%;
-    min-width: 0;
-    margin: 0;
-  }
-
-  .search-input-wrapper {
-    grid-column: 1 / -1;
-    grid-row: 2;
-  }
-
-  .search-input-wrapper + .sync-btn {
-    grid-column: auto;
   }
 
   .card-inner {
@@ -2026,9 +1537,6 @@ const viewVideos = (item: FollowItem) => {
 
   .custom-card {
     height: auto !important;
-    border-radius: 16px !important;
-    background: var(--mobile-card, #fff) !important;
-    box-shadow: 0 5px 18px rgba(15, 23, 42, 0.05) !important;
   }
 
   .path-area {
@@ -2043,9 +1551,12 @@ const viewVideos = (item: FollowItem) => {
     font-size: 11px !important;
   }
 
+  .sync-btn-text {
+    display: none;
+  }
+
   .sync-btn {
-    padding: 0 8px !important;
-    font-size: 12px;
+    padding: 0 12px !important;
   }
 
   .sync-btn:disabled {
@@ -2053,99 +1564,17 @@ const viewVideos = (item: FollowItem) => {
   }
 
   .signature-text {
-    width: 100%;
+    width: 250px;
     max-height: 30px;
     line-height: 1.25;
     -webkit-line-clamp: 2;
   }
 
-  .card-main-content {
-    display: grid;
-    grid-template-columns: 48px minmax(0, 1fr);
-    column-gap: 12px;
-    row-gap: 4px;
-    min-width: 0;
-  }
-
-  .card-content {
-    display: contents;
-    min-width: 0;
-  }
-
-  .avatar-wrapper {
-    grid-column: 1;
-    grid-row: 1 / span 2;
-  }
-
-  .avatar-wrapper,
-  .ant-avatar-lg {
-    width: 48px !important;
-    height: 48px !important;
-  }
-
-  .card-name,
-  .card-desc {
-    grid-column: 2;
-    min-width: 0;
-  }
-
-  .card-name {
-    padding-right: 48px;
-  }
-
-  .card-path-sync-container {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) max-content;
-    grid-column: 1 / -1;
-    height: auto !important;
-    min-height: 34px;
-    gap: 8px;
-  }
-
-  .live-monitor-row {
-    grid-column: 1 / -1;
-    min-height: 44px;
-    flex-wrap: wrap;
-    gap: 6px;
-    padding: 2px 0;
-  }
-
-  .live-monitor-control {
-    min-height: 44px;
-  }
-
-  .live-email-control {
-    min-height: 44px;
-  }
-
-  .live-status-badge {
-    min-height: 36px;
-    padding: 6px 10px;
-  }
-
-  .live-refresh-btn {
-    width: 44px !important;
-    min-width: 44px !important;
-    height: 44px !important;
-  }
-
-  .path-area {
-    width: 100%;
-    max-width: none;
-    min-width: 0;
-  }
-
-  .sync-switch-wrapper {
-    width: auto !important;
-    min-width: 104px;
-    flex-shrink: 0;
-  }
-
   /* 移动端删除按钮调整 */
   .delete-btn {
     margin-left: 6px !important;
-    height: 40px !important;
-    width: 40px !important;
+    height: 22px !important;
+    width: 22px !important;
   }
 
   .delete-btn .anticon {
@@ -2159,19 +1588,6 @@ const viewVideos = (item: FollowItem) => {
 
   .form-switch-item {
     width: 100%;
-  }
-
-  .lookup-search-row {
-    flex-direction: column;
-  }
-
-  .lookup-results {
-    max-height: 40vh;
-  }
-
-  .videos-btn {
-    min-height: 38px !important;
-    padding: 0 10px !important;
   }
 }
 
@@ -2190,16 +1606,6 @@ html.dark-mode .dept-user-card-container .card-name {
 
 html.dark-mode .dept-user-card-container .card-desc {
   color: #9ca3af !important;
-}
-
-html.dark-mode .dept-user-card-container .live-monitor-label {
-  color: #d1d5db;
-}
-
-html.dark-mode .dept-user-card-container .live-status-badge.is-offline,
-html.dark-mode .dept-user-card-container .live-status-badge.is-pending {
-  background: #273142;
-  color: #cbd5e1;
 }
 
 html.dark-mode .dept-user-card-container .path-text {
@@ -2227,20 +1633,6 @@ html.dark-mode .dept-user-card-container .sync-btn:hover {
 
 html.dark-mode .switch-label {
   color: #d1d5db !important;
-}
-
-html.dark-mode .lookup-account,
-html.dark-mode .lookup-result-title {
-  color: #d1d5db;
-}
-
-html.dark-mode .lookup-candidate {
-  border-color: #374151;
-}
-
-html.dark-mode .lookup-candidate.exact {
-  border-color: #2563eb;
-  background: rgba(37, 99, 235, 0.08);
 }
 
 /* 黑暗模式下非关注卡片样式 */
@@ -2348,7 +1740,7 @@ html.dark-mode .hint-desc {
 .dept-user-card-container {
   box-sizing: border-box;
   max-width: 1560px;
-  min-height: 100vh;
+  min-height: 0;
   margin: 0 auto;
   padding: 18px 20px 24px;
   background: radial-gradient(circle at 100% 0, rgba(64, 150, 255, 0.08), transparent 28%),
@@ -3574,5 +2966,393 @@ html.dark-mode .dept-user-card-container .empty-container {
   justify-content: center;
   padding: 0 6px;
   gap: 4px;
+}
+.follow-record-table :deep(.ant-table-thead > tr > th) { padding: 12px; }
+.follow-record-table :deep(.ant-table-tbody > tr > td) { padding: 5px 12px; }
+.follow-record-table .follow-author-info { flex: 1; }
+.follow-record-table .follow-account-number { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.follow-author {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.follow-avatar {
+  flex: 0 0 auto;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+}
+.follow-author-info {
+  min-width: 0;
+}
+.follow-author-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.follow-author-name {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #7c3aed;
+  font: inherit;
+  font-size: 14px;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.follow-author-name:hover {
+  text-decoration: underline;
+}
+.follow-account-number {
+  display: block;
+  margin-top: 0;
+  font-size: 11px;
+  line-height: 16px;
+  color: #9aa3af;
+  overflow-wrap: anywhere;
+}
+.follow-manual-badge {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(124, 58, 237, 0.08);
+  color: #8b5cf6;
+  font-size: 10px;
+}
+.follow-signature {
+  overflow: hidden;
+  font-size: 12px;
+  color: #8a94a2;
+}
+.follow-signature span,
+.follow-folder-text {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.follow-folder {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+}
+.follow-folder-text {
+  flex: 1;
+  min-width: 0;
+  color: #667284;
+}
+.follow-folder :deep(.ant-btn) {
+  flex: 0 0 auto;
+  width: 28px;
+  padding: 0;
+  color: #8b5cf6;
+}
+.follow-folder .edit-input-group {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 0 4px;
+}
+.follow-folder .edit-input-group :deep(.ant-input) {
+  flex: 1;
+  min-width: 0;
+}
+.follow-center {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.follow-muted {
+  color: #b1b8c3;
+}
+html.dark-mode .follow-author-name {
+  color: #b197fc;
+}
+html.dark-mode .follow-folder-text {
+  color: #b6b7c8;
+}
+@media (max-width: 768px) {
+  .follow-list-heading,
+  .follow-row {
+    padding: 10px 12px;
+  }
+}
+.dept-user-card-container .search-area .sync-btn.follow-query-btn:not(:disabled) {
+  color: #7c3aed !important;
+  border: 1px solid #c4b5fd !important;
+  background: #fff !important;
+  box-shadow: none !important;
+}
+.dept-user-card-container .search-area .sync-btn.follow-query-btn:not(:disabled):hover {
+  border-color: #7c3aed !important;
+  background: #f5f3ff !important;
+}
+.dept-user-card-container .search-area .sync-btn.follow-add-btn:not(:disabled) {
+  color: #fff !important;
+  background: #7c3aed !important;
+  box-shadow: none !important;
+}
+.dept-user-card-container .search-area .sync-btn.follow-add-btn:not(:disabled):hover {
+  background: #6d28d9 !important;
+}
+html.dark-mode .dept-user-card-container .search-area .sync-btn.follow-query-btn:not(:disabled) {
+  color: #c4b5fd !important;
+  border-color: #7c3aed !important;
+  background: transparent !important;
+}
+html.dark-mode .dept-user-card-container .search-area .sync-btn.follow-query-btn:not(:disabled):hover {
+  background: rgba(124, 58, 237, 0.16) !important;
+}
+
+/* ===== 合并自 fork：直播监测 / 按抖音号查找博主 ===== */
+.live-monitor-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  align-items: flex-start;
+}
+.live-monitor-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  min-height: 32px;
+  gap: 8px;
+  color: #667085;
+  font-size: 12px;
+}
+.live-monitor-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.live-email-control {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  gap: 6px;
+  padding-left: 8px;
+  border-left: 1px solid #e5e7eb;
+  white-space: nowrap;
+}
+.live-monitor-label {
+  color: #4e5969;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.live-checked-time {
+  color: #98a2b3;
+  font-size: 11px;
+  white-space: nowrap;
+}
+.live-status-badge {
+  display: inline-flex;
+  align-items: center;
+  min-height: 26px;
+  gap: 5px;
+  padding: 2px 9px;
+  border: 0;
+  border-radius: 999px;
+  font-size: 12px;
+  line-height: 20px;
+  white-space: nowrap;
+  transition: transform 0.15s ease, background-color 0.15s ease;
+}
+.live-status-badge.is-live {
+  background: #fff1f0;
+  color: #cf1322;
+  cursor: pointer;
+}
+.live-status-badge.is-live:hover {
+  background: #ffccc7;
+  transform: translateY(-1px);
+}
+.live-status-badge.is-offline,
+.live-status-badge.is-pending {
+  background: #f2f4f7;
+  color: #667085;
+}
+.live-status-badge.is-error {
+  background: #fff7e6;
+  color: #d46b08;
+}
+.live-status-badge:disabled {
+  cursor: default;
+}
+.live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #f5222d;
+  box-shadow: 0 0 0 3px rgba(245, 34, 45, 0.14);
+  animation: live-pulse 1.6s ease-in-out infinite;
+}
+@keyframes live-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+.live-refresh-btn {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  width: 28px !important;
+  min-width: 28px !important;
+  height: 28px !important;
+  padding: 0 !important;
+  border-radius: 50% !important;
+  color: #667085 !important;
+}
+.add-mode-tabs {
+  margin-top: -8px;
+}
+.lookup-account {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 12px;
+  color: #4e5969;
+}
+.lookup-account-error {
+  color: #d4380d;
+  font-size: 12px;
+}
+.lookup-search-row {
+  display: flex;
+  gap: 10px;
+}
+.lookup-search-row .ant-input-affix-wrapper {
+  flex: 1;
+}
+.lookup-hint,
+.manual-hint {
+  margin-top: 8px;
+  color: #86909c;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.lookup-results {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 300px;
+  margin-top: 16px;
+  overflow-y: auto;
+}
+.lookup-result-title {
+  color: #4e5969;
+  font-size: 13px;
+}
+.lookup-candidate {
+  display: flex;
+  position: relative;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+  cursor: pointer;
+  transition: border-color 0.2s, background-color 0.2s;
+}
+.lookup-candidate:hover,
+.lookup-candidate:focus-visible {
+  border-color: #91caff;
+  outline: none;
+}
+.lookup-candidate.exact {
+  border-color: #91caff;
+  background: #f7fbff;
+}
+.lookup-candidate.selected {
+  border-color: #1677ff;
+  box-shadow: 0 0 0 2px rgba(22, 119, 255, 0.12);
+}
+.lookup-candidate.disabled {
+  cursor: not-allowed;
+  opacity: 0.58;
+}
+.lookup-candidate-main {
+  min-width: 0;
+  flex: 1;
+}
+.lookup-candidate-name {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-right: 48px;
+}
+.lookup-candidate-meta,
+.lookup-candidate-signature {
+  margin-top: 4px;
+  color: #86909c;
+  font-size: 12px;
+}
+.lookup-candidate-signature {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.lookup-selected-mark {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  color: #1677ff;
+  font-size: 12px;
+}
+@media (max-width: 768px) {
+  .live-monitor-row {
+    min-height: 44px;
+    gap: 6px;
+  }
+  .live-monitor-control {
+    min-height: 44px;
+  }
+  .live-email-control {
+    min-height: 44px;
+  }
+  .live-status-badge {
+    min-height: 36px;
+    padding: 6px 10px;
+  }
+  .live-refresh-btn {
+    width: 44px !important;
+    min-width: 44px !important;
+    height: 44px !important;
+  }
+  .lookup-search-row {
+    flex-direction: column;
+  }
+  .lookup-results {
+    max-height: 40vh;
+  }
+}
+html.dark-mode .dept-user-card-container .live-monitor-label {
+  color: #d1d5db;
+}
+html.dark-mode .dept-user-card-container .live-status-badge.is-offline,
+html.dark-mode .dept-user-card-container .live-status-badge.is-pending {
+  background: #273142;
+  color: #cbd5e1;
+}
+html.dark-mode .lookup-account,
+html.dark-mode .lookup-result-title {
+  color: #d1d5db;
+}
+html.dark-mode .lookup-candidate {
+  border-color: #374151;
+}
+html.dark-mode .lookup-candidate.exact {
+  border-color: #2563eb;
+  background: rgba(37, 99, 235, 0.08);
 }
 </style>

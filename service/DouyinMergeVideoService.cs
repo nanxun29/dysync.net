@@ -112,7 +112,8 @@ namespace dy.net.service
         /// </summary>
         public async Task<bool> MergeToVideo(string cookie, string rootPath, MediaMergeRequest request,
             string outputVideoPath, string fileNamefolder, bool mergeImg2Viedo, bool downImage = false,
-            bool downMp3 = false, Action<string> reportWarning = null, Action<string> reportError = null)
+            bool downMp3 = false, Action<string> reportWarning = null, Action<string> reportError = null,
+            List<string> savedFiles = null)
         {
             // 输入参数校验（避免无效执行）
             if (request == null || request.ImageUrls == null || request.ImageUrls.Count == 0)
@@ -147,7 +148,7 @@ namespace dy.net.service
                 // 保存下载的图片（如果需要）
                 if (downImage)
                 {
-                    await SaveDownloadedFilesAsync(rawImages, fileNamefolder, "jpg", Path.GetFileNameWithoutExtension(outputVideoPath));
+                    await SaveDownloadedFilesAsync(rawImages, fileNamefolder, "jpg", Path.GetFileNameWithoutExtension(outputVideoPath), savedFiles);
                 }
 
                 // 2. 下载音频
@@ -172,7 +173,7 @@ namespace dy.net.service
                     if (downMp3 && rawAudios.Count > 0)
                     {
                         var ext = Path.GetExtension(rawAudios.FirstOrDefault()?.Path);
-                        await SaveDownloadedFilesAsync(rawAudios, fileNamefolder, ext, Path.GetFileNameWithoutExtension(outputVideoPath));
+                        await SaveDownloadedFilesAsync(rawAudios, fileNamefolder, ext, Path.GetFileNameWithoutExtension(outputVideoPath), savedFiles);
                     }
                 }
 
@@ -266,7 +267,7 @@ namespace dy.net.service
         /// <summary>
         /// 保存下载的文件（图片/音频）到目标目录
         /// </summary>
-        private static async Task SaveDownloadedFilesAsync(List<DouyinMergeVideoDto> sourcePaths, string targetFolder, string defaultExt, string videoFileName)
+        private static async Task SaveDownloadedFilesAsync(List<DouyinMergeVideoDto> sourcePaths, string targetFolder, string defaultExt, string videoFileName, List<string> savedFiles = null)
         {
             if (sourcePaths == null || sourcePaths.Count == 0) return;
             Directory.CreateDirectory(targetFolder); // 确保目标目录存在
@@ -278,6 +279,7 @@ namespace dy.net.service
                 string extension = Path.GetExtension(sourcePath.Path) ?? $".{defaultExt}";
                 string destFileName = $"{videoFileName}{index + 1:D3}{extension}";
                 string destPath = Path.Combine(targetFolder, destFileName);
+                if (savedFiles != null) lock (savedFiles) savedFiles.Add(destPath);
 
                 // 文件不存在时才复制，避免覆盖
                 if (!File.Exists(destPath))

@@ -194,6 +194,12 @@ const routes: RouteRecordRaw[] = [
     component: () => import('@/pages/tasks/index.vue'),
   },
   {
+    path: '/audio-exports',
+    name: '音频导出',
+    meta: { icon: 'CustomerServiceOutlined', view: 'self', target: '_self', renderMenu: true, cacheable: false },
+    component: () => import('@/pages/audio/index.vue'),
+  },
+  {
     path: '/follow',
     name: '关注列表',
     meta: {
@@ -235,7 +241,7 @@ const routes: RouteRecordRaw[] = [
   },
   {
     path: '/database-switch',
-    name: '源数据库',
+    name: '数据迁移',
     meta: {
       icon: 'DatabaseOutlined',
       view: 'self',

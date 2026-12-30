@@ -67,6 +67,10 @@ namespace dy.net.job
         /// </summary>
         protected string count = "18";
         private bool disposedValue;
+        private bool pageHadDownloadFailures;
+        private CategoryScanBudget categoryScanBudget;
+        private bool customScanCompleted;
+        private readonly Dictionary<string, DouyinVideo> pendingReplacements = new();
 
         #endregion
 
@@ -157,6 +161,8 @@ namespace dy.net.job
             string taskError = null;
             try
             {
+                Log.Information("【job】进入执行：{JobName}", context.JobDetail.Description ?? context.JobDetail.Key.ToString());
+
                 // 在处理Cookie之前执行的预处理
                 await BeforeProcessCookies();
 
@@ -179,15 +185,13 @@ namespace dy.net.job
                         Log.Warning("[{Cookie}][{Type}]跳过本次同步：{Reason}", cookie.UserName, VideoType.GetDesc(), sourceAccess.Message);
                         continue;
                     }
-                    await DouyinSyncRequestGate.EnterAsync(cookie.Id, context.CancellationToken);
-                    try
-                    {
-                        await ProcessSyncUserCookie(cookie, config, context.CancellationToken);
-                    }
-                    finally
-                    {
-                        DouyinSyncRequestGate.Exit(cookie.Id);
-                    }
+                    // Quartz only serializes instances of the same JobKey. Different
+                    // sync jobs must also share a gate before reading video/progress state.
+                    using var accountLease = await AccountSyncCoordinator.AcquireAsync(new[] { cookie.Id }, context.CancellationToken);
+                    // Cookie progress may have changed while this task was waiting.
+                    var current = (await GetSyncCookies()).FirstOrDefault(x => x.Id == cookie.Id);
+                    if (current == null) continue;
+                    await ProcessSyncUserCookie(current, douyinCommonService.GetConfig(), context.CancellationToken);
                 }
             }
             catch (Exception ex)
@@ -372,6 +376,21 @@ namespace dy.net.job
 
         protected string GetStorageBasePath(DouyinCookie cookie, AppConfig config)
         {
+            var path = ResolveStorageBasePath(cookie, config);
+            try
+            {
+                // 保存路径来自账号配置，下载前统一规范化并校验授权目录。
+                return UserPathGuard.ValidateDirectory(path, "同步保存路径", mustExist: false);
+            }
+            catch (UserPathException ex)
+            {
+                Log.Error("同步保存路径不可用，已跳过本次下载：{Path}，{Reason}", path, ex.Message);
+                throw;
+            }
+        }
+
+        private string ResolveStorageBasePath(DouyinCookie cookie, AppConfig config)
+        {
             var activeIndex = GetActiveStorageRootIndex(config);
             if (activeIndex <= 0)
             {
@@ -413,18 +432,33 @@ namespace dy.net.job
 
         private static List<string> ParseStorageExpansionRoots(string json)
         {
+            List<string> roots;
             try
             {
-                return (JsonConvert.DeserializeObject<List<string>>(json ?? "[]") ?? new List<string>())
+                roots = (JsonConvert.DeserializeObject<List<string>>(json ?? "[]") ?? new List<string>())
                     .Where(x => !string.IsNullOrWhiteSpace(x))
-                    .Select(Path.GetFullPath)
-                    .Distinct(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal)
                     .ToList();
             }
             catch
             {
                 return new List<string>();
             }
+
+            if (UserPathGuard.IsFnos)
+            {
+                // 扩展存储根目录也来自用户输入，飞牛环境下必须位于授权目录内。
+                return UserPathGuard.FilterStorageExpansionRoots(roots);
+            }
+
+            return roots
+                .Select(x =>
+                {
+                    try { return Path.GetFullPath(x); }
+                    catch { return null; }
+                })
+                .Where(x => x != null)
+                .Distinct(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal)
+                .ToList();
         }
 
         private async Task<bool> EnsureStorageCapacityAsync(DouyinCookie cookie, AppConfig config)
@@ -659,8 +693,12 @@ namespace dy.net.job
         protected async Task ProcessSyncUserCookie(DouyinCookie cookie, AppConfig config, CancellationToken cancellationToken)
         {
             _stopCurrentCookie = false;
-            switch (VideoType)
+            categoryScanBudget = new CategoryScanBudget(config.BatchCount);
+            customScanCompleted = false;
+            try
             {
+                switch (VideoType)
+                {
                 case VideoTypeEnum.dy_follows:
                     if (cookie.DownFollowd)
                     {
@@ -677,12 +715,17 @@ namespace dy.net.job
                                 if (_stopCurrentCookie) break;
                                 try
                                 {
+                                    var authorElapsed = System.Diagnostics.Stopwatch.StartNew();
                                     int syncCount = 0; // 本次同步成功的视频数量
                                     string cursor = "0";
                                     bool hasMore = true;
                                     (syncCount, cursor, hasMore) = await GetAndSaveViedos(cookie, config, syncCount, cursor, hasMore, followed, cancellationToken: cancellationToken);
                                     await HandleSyncCompletion(cookie, syncCount, followed);
                                     consecutiveFailures = 0;
+                                    Log.Information("[{UserName}][关注][{AuthorName}]博主处理结束 {Index}/{Total}，耗时 {ElapsedMs} ms",
+                                        cookie.UserName, followed.UperName, index + 1, follows.Count, authorElapsed.ElapsedMilliseconds);
+                                    if (index < follows.Count - 1)
+                                        await DelayBetweenRequestsAsync(cancellationToken);
                                 }
                                 catch (Exception ex)
                                 {
@@ -704,43 +747,55 @@ namespace dy.net.job
                                     $"关注作品扫描有异常：{string.Join("；", failures.Take(4))}" +
                                     (failures.Count > 4 ? $"；另有 {failures.Count - 4} 项" : string.Empty));
                         }
+                        else
+                        {
+                            Log.Information("[{UserName}][关注]没有符合条件的博主，请检查博主作品同步开关及 SecUid", cookie.UserName);
+                        }
+                        Log.Information("[{UserName}][关注]本轮账号同步结束", cookie.UserName);
                     }
                     else
                     {
-                        Log.Debug($"[{cookie.UserName}][{VideoType.GetDesc()}]同步未开启");
+                        Log.Information($"[{cookie.UserName}][{VideoType.GetDesc()}]同步未开启");
                     }
                     break;
                 case VideoTypeEnum.dy_favorite:
                     if (cookie.DownFavorite)
                     {
-                        Log.Debug($"[{cookie.UserName}][{VideoType.GetDesc()}]开始同步...");
-                        int syncCount = 0;
-                        string cursor = "0";
-                        bool hasMore = true;
-                        (syncCount, cursor, hasMore) = await GetAndSaveViedos(cookie, config, syncCount, cursor, hasMore);
+                        Log.Information($"[{cookie.UserName}][{VideoType.GetDesc()}]开始同步...");
+                        int syncCount = await SyncFavoriteCollectVideos(cookie, config, cancellationToken);
                         await HandleSyncCompletion(cookie, syncCount);
                     }
                     else
                     {
-                        Log.Debug($"[{cookie.UserName}][{VideoType.GetDesc()}]同步未开启");
+                        Log.Information($"[{cookie.UserName}][{VideoType.GetDesc()}]同步未开启");
                     }
                     break;
                 case VideoTypeEnum.dy_collects:
-                    if (cookie.UseCollectFolder)
+                    if (cookie.DownCollect || cookie.UseCollectFolder)
                     {
-                        Log.Debug($"[{VideoType.GetDesc()}]-已开启自定义收藏夹同步...break;");
-                    }
-                    else if (cookie.DownCollect)
-                    {
-                        int syncCount = 0;
-                        string cursor = "0";
-                        bool hasMore = true;
-                        (syncCount, cursor, hasMore) = await GetAndSaveViedos(cookie, config, syncCount, cursor, hasMore);
+                        var customCompleted = true;
+                        if (cookie.UseCollectFolder)
+                        {
+                            using var custom = new DouyinCollectCustomSyncJob(douyinCookieService, douyinHttpClientService, douyinVideoService,
+                                douyinCommonService, douyinFollowService, douyinMergeVideoService, douyinCollectCateService, mediaStorageRouter, videoTaskService);
+                            // Already inside the per-account gate; do not enter it a second time.
+                            await custom.ProcessSyncUserCookie(cookie, config, cancellationToken);
+                            customCompleted = custom.customScanCompleted;
+                            if (!customCompleted && cookie.DownCollect)
+                            {
+                                // Default records can be promoted when failed categories recover.
+                                Log.Information("[{UserName}][默认收藏夹]自定义收藏夹尚未完成，保留断点下轮重试；本轮继续同步默认收藏，分类恢复后按收藏夹规则归档", cookie.UserName);
+                            }
+                        }
+                        if (!cookie.DownCollect) break;
+                        int syncCount = await SyncFavoriteCollectVideos(cookie, config, cancellationToken);
                         await HandleSyncCompletion(cookie, syncCount);
+                        if (cookie.UseCollectFolder && customCompleted)
+                            await douyinCollectCateService.ResetReadyForDefaultAsync(cookie.Id);
                     }
                     else
                     {
-                        Log.Debug($"[{cookie.UserName}][{VideoType.GetDesc()}]同步未开启");
+                        Log.Information($"[{cookie.UserName}][{VideoType.GetDesc()}]同步未开启");
                     }
                     break;
 
@@ -773,6 +828,15 @@ namespace dy.net.job
                 case VideoTypeEnum.ImageVideo:
                 default:
                     break;
+                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex, $"[{cookie.UserName}][{VideoType.GetDesc()}]同步出错!!!,{ex.StackTrace}");
             }
         }
 
@@ -949,30 +1013,63 @@ namespace dy.net.job
         private async Task SyncCustomListVideos(DouyinCookie cookie, AppConfig config, CancellationToken cancellationToken)
         {
             var cates = await douyinCollectCateService.GetSyncCates(cookie.Id, VideoType);
-            if (cates != null && cates.Any())
+            var budget = categoryScanBudget ??= new CategoryScanBudget(config.BatchCount);
+            customScanCompleted = true;
+            var hadFailures = false;
+            foreach (var cate in cates.OrderBy(x => x.SyncLastScannedAt ?? DateTime.MinValue).ThenBy(x => x.Id))
             {
-                for (var index = 0; index < cates.Count; index++)
+                if (VideoType == VideoTypeEnum.dy_custom_collect && cookie.DownCollect && cate.SyncReadyForDefault) continue;
+                if (!budget.Available) { customScanCompleted = false; break; }
+                var syncCount = 0;
+                var categoryComplete = false;
+                try
                 {
-                    if (_stopCurrentCookie) break;
-                    var cate = cates[index];
-                    int syncCount = 0; // 本次同步成功的视频数量
-                    string cursor = "0";
-                    bool hasMore = true;
-                    (syncCount, cursor, hasMore) = await GetAndSaveViedos(cookie, config, syncCount, cursor, hasMore, null, cate, cancellationToken);
+                    if (_stopCurrentCookie) { customScanCompleted = false; break; }
+                    syncCount = await CategoryIncrementalSync.RunAsync(cate, budget,
+                        cursor => FetchVideoData(cookie, cursor, null, cate),
+                        async data =>
+                        {
+                            var (videos, count) = await ProcessVideoList(0, cookie, data, config, cate: cate, completePage: true);
+                            var saved = videos.Count == 0 || await SaveVideos(cookie, videos) == videos.Count;
+                            if (saved)
+                            {
+                                var queued = await douyinVideoService.QueueAutomaticAudioExportsAsync(cate, data.AwemeList.Select(x => x.AwemeId));
+                                if (queued > 0) Log.Information("[{CategoryName}]自动创建 {Count} 个音频导出任务，保留原视频", cate.Name, queued);
+                            }
+                            var success = saved && !pageHadDownloadFailures;
+                            if (!success)
+                            {
+                                hadFailures = true;
+                                Log.Information("[{UserName}][{Type}][{CategoryName}]本页处理失败，保留断点：入库成功 {Saved}，存在下载失败 {DownloadFailed}",
+                                    cookie.UserName, VideoType.GetDesc(), cate.Name, saved, pageHadDownloadFailures);
+                            }
+                            return new CategoryIncrementalSync.PageResult(success, saved ? count : 0);
+                        },
+                        () => douyinCollectCateService.SaveSyncProgressAsync(cate), GetNextCursor,
+                        () => DelayBetweenRequestsAsync(cancellationToken, 2, 9), cancellationToken,
+                        complete => categoryComplete = complete);
                     await HandleSyncCompletion(cookie, syncCount, null, cate);
-
-                    if (index < cates.Count - 1)
-                    {
-                        await DelayBetweenRequestsAsync(cancellationToken);
-                    }
+                    if (VideoType == VideoTypeEnum.dy_custom_collect && categoryComplete)
+                        await douyinCollectCateService.MarkReadyForDefaultAsync(cate.Id);
                 }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+                catch (Exception ex)
+                {
+                    hadFailures = true;
+                    Log.Information("[{UserName}][{Type}][{CategoryName}]分类同步暂停并保留断点，分类ID {CategoryId}，头部游标 {HeadCursor}，历史游标 {HistoryCursor}，原因 {Reason}",
+                        cookie.UserName, VideoType.GetDesc(), cate.Name, cate.Id, cate.SyncHeadCursor, cate.SyncHistoryCursor, ex.Message);
+                    Log.Warning(ex, "分类同步暂停并保留断点 {CategoryId} {CategoryName}", cate.Id, cate.Name);
+                }
+                customScanCompleted &= categoryComplete;
+                // Only update fairness metadata here, never persist an uncommitted progress transition.
+                await douyinCollectCateService.TouchSyncScanAsync(cate.Id);
             }
-            else
-            {
-                Serilog.Log.Information($"[{cookie.UserName}][{VideoType.GetDesc()}]没有查询到需要同步的抖音授权账号");
-            }
+            var status = hadFailures ? "部分分类处理失败，未完成部分下轮重试"
+                : customScanCompleted ? "已完成本轮扫描"
+                : budget.LimitReason is string reason ? $"{reason}，未完成部分下轮续扫"
+                : "仍有分类未完成，下轮继续扫描";
+            Log.Information("[{UserName}][{Type}]本轮分类扫描结束：累计扫描 {Pages} 页，下载 {Downloads} 条；{Status}", cookie.UserName, VideoType.GetDesc(), budget.Pages, budget.Downloads, status);
         }
-
         private async Task<(int syncCount, string cursor, bool hasMore)> GetAndSaveViedos(DouyinCookie cookie, AppConfig config, int syncCount, string cursor, bool hasMore, DouyinFollowed followed = null, DouyinCollectCate cate = null, CancellationToken cancellationToken = default)
         {
             // 循环获取视频数据
@@ -981,7 +1078,19 @@ namespace dy.net.job
                 cancellationToken.ThrowIfCancellationRequested();
 
                 // 获取视频数据
+                var pageElapsed = System.Diagnostics.Stopwatch.StartNew();
+                if (VideoType == VideoTypeEnum.dy_follows)
+                    Log.Information("[{UserName}][关注][{AuthorName}]正在请求作品列表，RequestCursor={Cursor}", cookie.UserName, followed?.UperName, cursor);
                 var data = await FetchVideoData(cookie, cursor, followed, cate);
+                if (VideoType == VideoTypeEnum.dy_follows)
+                {
+                    if (data == null)
+                        Log.Information("[{UserName}][关注][{AuthorName}]作品列表请求返回，耗时 {ElapsedMs} ms，接口响应为空",
+                            cookie.UserName, followed?.UperName, pageElapsed.ElapsedMilliseconds);
+                    else
+                        Log.Information("[{UserName}][关注][{AuthorName}]作品列表请求返回，耗时 {ElapsedMs} ms，StatusCode={StatusCode}，VideoCount={VideoCount}，HasMore={HasMore}，Cursor={Cursor}，MaxCursor={MaxCursor}",
+                            cookie.UserName, followed?.UperName, pageElapsed.ElapsedMilliseconds, data.StatusCode, data.AwemeList?.Count, data.HasMore, data.Cursor, data.MaxCursor);
+                }
                 if (data == null || data.AwemeList == null || !data.AwemeList.Any())
                 {
                     Serilog.Log.Information($"[{cookie.UserName}][{VideoType.GetDesc()}]-[{followed?.UperName ?? cate?.Name}] 没有发布新的视频");
@@ -1001,6 +1110,8 @@ namespace dy.net.job
                 hasMore = ShouldContinueSync(data, followed, config);
 
                 // 处理视频列表
+                if (VideoType == VideoTypeEnum.dy_follows)
+                    Log.Information("[{UserName}][关注][{AuthorName}]开始处理本页视频（去重、文件检查及下载）", cookie.UserName, followed?.UperName);
                 (List<DouyinVideo> videos, int syncCountx) = await ProcessVideoList(syncCount, cookie, data, config, followed, cate);
                 if (videos != null && videos.Any())
                 {
@@ -1010,6 +1121,8 @@ namespace dy.net.job
                 }
 
                 syncCount += syncCountx;
+                if (VideoType == VideoTypeEnum.dy_follows)
+                    Log.Information("[{UserName}][关注][{AuthorName}]本页处理结束，累计下载 {Count} 条，本页耗时 {ElapsedMs} ms", cookie.UserName, followed?.UperName, syncCount, pageElapsed.ElapsedMilliseconds);
 
                 if (IsSyncLimitReached(cookie, config, syncCount, cate, followed))
                 {
@@ -1111,6 +1224,7 @@ namespace dy.net.job
         /// <returns>处理后的视频实体列表</returns>
         protected async Task<(List<DouyinVideo> videos, int currentCount)> ProcessVideoList(int syncCount1, DouyinCookie cookie, DouyinVideoInfoResponse data, AppConfig config, DouyinFollowed followed = null, DouyinCollectCate cate = null, bool completePage = false)
         {
+            pageHadDownloadFailures = false;
             int syncCount = 0;
             var videos = new List<DouyinVideo>();
             var awemeIds = data.AwemeList
@@ -1133,7 +1247,7 @@ namespace dy.net.job
                 .GroupBy(x => x.UperId)
                 .ToDictionary(x => x.Key, x => x.First());
 
-            foreach (var item in data.AwemeList)
+            foreach (var item in data.AwemeList.GroupBy(x => x.AwemeId).Select(x => x.First()))
             {
                 // Stop promptly once the shared storage circuit opens. Pending work is retained in the
                 // task center and can be retried after an explicit successful storage probe.
@@ -1170,9 +1284,19 @@ namespace dy.net.job
                 existingVideos.TryGetValue(item.AwemeId, out var exitVideo);
                 var replaceOldStorage = ShouldReplaceOldStorageRecord(exitVideo, ActiveStorageType);
 
+                // Record-only skips must not touch the filesystem. Promotion is an explicit storage change.
+                if (exitVideo != null && config.SkipFileExistenceCheck
+                    && !(cookie.UseCollectFolder && VideoType == VideoTypeEnum.dy_custom_collect && exitVideo.ViedoType == VideoTypeEnum.dy_collects))
+                    continue;
+                var existingFileExists = exitVideo != null
+                    && !string.IsNullOrWhiteSpace(exitVideo.VideoSavePath)
+                    && (exitVideo.StorageType.IsRemote()
+                        ? await mediaStorageRouter.Resolve(exitVideo.StorageType).ExistsAsync(exitVideo.VideoSavePath)
+                        : File.Exists(exitVideo.VideoSavePath));
+
                 // 当前远端存储与现有记录不一致时，不能让普通去重阻止存储收敛。
                 // 旧记录和旧文件会一直保留到新媒体写入、校验和数据库提交全部成功之后。
-                bool Goon = replaceOldStorage || await AutoDistinct(config, exitVideo, cookie);
+                bool Goon = replaceOldStorage || AutoDistinct(config, exitVideo, cookie, existingFileExists);
                 if (!Goon)
                 {
                     await videoTaskService.MarkSkippedAsync(_taskId, item.AwemeId, cookie.Id, cookie.UserName, VideoType,
@@ -1181,6 +1305,9 @@ namespace dy.net.job
                 }
 
                 if (!await EnsureStorageCapacityAsync(cookie, config))
+                { pageHadDownloadFailures = true; continue; }
+
+                if (exitVideo != null && !existingFileExists && (exitVideo.OnlyImgOrOnlyMp3 || (exitVideo.VideoUrl == "/" && exitVideo.IsMergeVideo == 1)))
                     continue;
 
                 if (exitVideo != null)
@@ -1266,6 +1393,7 @@ namespace dy.net.job
                 {
                     if (replaceOldStorage) video.SupersededStorageSnapshot = exitVideo;
                     videos.Add(video);
+                    existingVideos[item.AwemeId] = video;
                     syncCount++;
 
                     if (!completePage && syncCount + syncCount1 >= config.BatchCount)
@@ -1434,6 +1562,7 @@ namespace dy.net.job
                             {
                                 if (replaceOldStorage) mergevideo.SupersededStorageSnapshot = exitVideo;
                                 videos.Add(mergevideo);
+                                existingVideos[item.AwemeId] = mergevideo;
                                 syncCount++;
                                 if (!completePage && syncCount + syncCount1 >= config.BatchCount)
                                 {
@@ -1458,6 +1587,7 @@ namespace dy.net.job
                 }
                 catch (Exception ex)
                 {
+                    pageHadDownloadFailures = true;
                     try
                     {
                         if (string.IsNullOrWhiteSpace(_currentTaskItemId))
@@ -1480,120 +1610,8 @@ namespace dy.net.job
             return (videos, syncCount);
         }
 
-        private async Task<bool> AutoDistinct(AppConfig config, DouyinVideo exitVideo, DouyinCookie cookie)
-        {
-            // 去重，检查视频是否已存在（按优先级下载）
-            if (config.AutoDistinct)
-            {
-                if (exitVideo != null)
-                {
-                    // 2. 已存在视频：先判断本地文件是否存在
-                    if (await mediaStorageRouter.Resolve(exitVideo.StorageType).ExistsAsync(exitVideo.VideoSavePath))
-                    {
-                        List<PriorityLevelDto> priLevs = new List<PriorityLevelDto>();
-                        if (!string.IsNullOrWhiteSpace(config.PriorityLevel))
-                        {
-                            priLevs = JsonConvert.DeserializeObject<List<PriorityLevelDto>>(config.PriorityLevel);
-                        }
-
-                        // 4. 处理优先级：获取「最高优先级」（Sort 越小优先级越高）
-                        PriorityLevelDto maxPriority = null;
-                        if (priLevs.Any())
-                        {
-                            // 前端已配置优先级：取 Sort 最小的（1最高）
-                            maxPriority = priLevs.OrderBy(x => x.Sort).FirstOrDefault();
-                        }
-                        else
-                        {
-                            // 前端未配置：使用默认优先级（喜欢 > 收藏 > 关注）
-                            maxPriority = new PriorityLevelDto { Id = 1, Sort = 1, Name = "喜欢的" }; // 默认「喜欢的视频」最高
-                        }
-
-                        // 5. 转换为当前上下文的视频类型
-                        var maxPriorityType = (VideoTypeEnum)maxPriority.Id; // 配置的最高优先级类型
-
-                        // 6. 获取已存在视频的类型（从数据库中 exitVideo 读取，需确保字段存在）
-                        var exitVideoType = exitVideo.ViedoType; // 假设数据库存储了 VideoType.GetVideoTypeDesc()（1/2/3）
-
-                        // 7. 优先级逻辑判断（核心）
-                        if (VideoType == maxPriorityType)
-                        {
-                            // 情况1：当前要下载的是「最高优先级」视频
-                            if (exitVideoType == VideoType)
-                            {
-                                // 已存在同优先级视频 → 跳过下载（避免重复）
-                                //Log.Information($"[{VideoType.GetVideoTypeDesc()}]-视频-{exitVideo.AwemeId}-[{exitVideo.VideoTitle}]已存在（同最高优先级），跳过");
-                                return false;
-                            }
-                            else
-                            {
-                                // 已存在「低优先级」视频 → 替换（删除旧文件，继续下载新的最高优先级视频）
-                                //Log.Information($"[{VideoType.GetVideoTypeDesc()}]-视频-{exitVideo.AwemeId}-[{exitVideo.VideoTitle}]已存在（低优先级：{exitVideoType.GetVideoTypeDesc()}），替换为最高优先级：{currentVideoType.GetVideoTypeDesc()}");
-
-                                // 删除旧的低优先级文件（可选：也可保留备份，根据需求调整）
-                                try
-                                {
-                                    //File.Delete(exitVideo.VideoSavePath);
-                                    await DeleteOldVideoAsync(exitVideo);
-                                    //Log.Debug($"已删除旧文件：{exitVideo.VideoSavePath}");
-                                }
-                                catch (Exception ex)
-                                {
-                                    Log.Error($"[{cookie.UserName}][{VideoType.GetDesc()}]-删除重复的文件[{exitVideo.VideoTitle}]失败：{ex.Message}", ex);
-                                    // 即使删除失败，仍继续下载（新文件会覆盖旧文件，或按路径规则重命名）
-                                }
-
-                                // 继续执行下载逻辑（覆盖旧数据）
-                            }
-                        }
-                        else
-                        {
-                            // 情况2：当前要下载的是「非最高优先级」视频
-                            if (exitVideoType == maxPriorityType)
-                            {
-                                // 已存在「最高优先级」视频 → 跳过（不替换最高优先级）
-                                //Log.Information($"[{VideoType.GetVideoTypeDesc()}]-视频-{exitVideo.AwemeId}-[{exitVideo.VideoTitle}]已存在最高优先级视频（{maxPriorityType}），当前类型（{currentVideoType.GetVideoTypeDesc()}）优先级低，跳过");
-                                return false;
-                            }
-                            else
-                            {
-                                // 已存在「其他非最高优先级」视频 → 比较两者优先级
-                                // 获取当前类型和已存在类型的 Sort 值
-                                var currentSort = priLevs.FirstOrDefault(x => x.Id == (int)VideoType)?.Sort ?? int.MaxValue;
-                                var exitSort = priLevs.FirstOrDefault(x => x.Id == (int)exitVideoType)?.Sort ?? int.MaxValue;
-
-                                if (currentSort < exitSort)
-                                {
-                                    // 当前类型优先级更高 → 替换旧视频
-                                    //Log.Information($"[{VideoType.GetVideoTypeDesc()}]-视频-{exitVideo.AwemeId}-[{exitVideo.VideoTitle}]已存在低优先级视频（{exitVideoType.GetVideoTypeDesc()}），替换为当前优先级：{currentVideoType.GetVideoTypeDesc()}");
-                                    // 删除旧文件
-                                    await DeleteOldVideoAsync(exitVideo);
-                                    // 继续下载
-                                }
-                                else
-                                {
-                                    // 当前类型优先级更低或相等 → 跳过
-                                    //Log.Information($"[{VideoType.GetVideoTypeDesc()}]-视频-{exitVideo.AwemeId}-[{exitVideo.VideoTitle}]已存在更高/同等优先级视频（{exitVideoType.GetVideoTypeDesc()}），当前类型（{currentVideoType.GetVideoTypeDesc()}）跳过");
-                                    return false;
-                                }
-                            }
-                        }
-                    }
-                    else
-                    {
-                        if (exitVideo.OnlyImgOrOnlyMp3)
-                        {
-                            return true;//说明是图文视频，不需要再下载视频了
-                        }
-                        else
-                        {
-                            // 记录的删除由调用方统一处理，避免重复写库。
-                        }
-                    }
-                }
-            }
-            return true;
-        }
+        private bool AutoDistinct(AppConfig config, DouyinVideo exitVideo, DouyinCookie cookie, bool existingFileExists)
+            => VideoDuplicatePolicy.ShouldDownload(config, exitVideo, cookie, VideoType, existingFileExists);
 
         private async Task DeleteOldVideoAsync(DouyinVideo exitVideo)
         {
@@ -1767,7 +1785,7 @@ namespace dy.net.job
                 return null;
             }
 
-            Log.Information($"[{cookie.UserName}][{VideoType.GetDesc()}][{item?.Author?.Nickname ?? ""}]-视频[{DouyinFileNameHelper.SanitizeLinuxFileName(item.Desc, item.AwemeId)}]开始下载...");
+            Log.Information($"{GetDownloadLogPrefix(cookie, item, cate)}-视频[{DouyinFileNameHelper.SanitizeLinuxFileName(item.Desc, item.AwemeId)}]开始下载...");
             // 随机延迟
             await Task.Delay(_random.Next(1, 4) * 1000);
 
@@ -1794,7 +1812,7 @@ namespace dy.net.job
             await videoTaskService.RecordSourceSuccessAsync(cookie.Id);
             if (ActiveStorageType == StorageType.Local)
             {
-                Log.Information($"[{cookie.UserName}][{VideoType.GetDesc()}][{item?.Author?.Nickname ?? ""}]-视频[{DouyinFileNameHelper.SanitizeLinuxFileName(item.Desc, item.AwemeId)}]下载完成.");
+                Log.Information($"{GetDownloadLogPrefix(cookie, item, cate)}-视频[{DouyinFileNameHelper.SanitizeLinuxFileName(item.Desc, item.AwemeId)}]下载完成.");
             }
             await videoTaskService.SetItemStageAsync(_currentTaskItemId, VideoTaskItemStage.Verifying, savePath);
             var actualLength = await mediaStorageRouter.Resolve(ActiveStorageType).GetLengthAsync(savePath);
@@ -1886,7 +1904,7 @@ namespace dy.net.job
             var saveFolder = temporaryDirectory ?? targetFolder;
             var savePath = Path.Combine(saveFolder, fileName);
 
-            Log.Information($"[{cookie.UserName}][{VideoType.GetDesc()}]-动态视频[{DouyinFileNameHelper.SanitizeLinuxFileName(item.Desc, item.AwemeId)}]开始下载...");
+            Log.Information($"{GetDownloadLogPrefix(cookie, item, cate)}-动态视频[{DouyinFileNameHelper.SanitizeLinuxFileName(item.Desc, item.AwemeId)}]开始下载...");
             // 随机延迟
             int i = 1;
 
@@ -2057,6 +2075,7 @@ namespace dy.net.job
 
                 // 执行图片合成视频操作
                 string mergeError = null;
+                var savedFiles = new List<string>();
                 var mergeResult = await douyinMergeVideoService.MergeToVideo(
                     cookie.Cookies,
                     AppContext.BaseDirectory,
@@ -2067,7 +2086,8 @@ namespace dy.net.job
                     config.DownImage,
                     config.DownMp3,
                     warning => _currentItemWarnings.Add(warning),
-                    error => mergeError = error);
+                    error => mergeError = error,
+                    savedFiles);
                 if (!mergeResult)
                 {
                     Log.Error($"[{cookie.UserName}][{VideoType.GetDesc()}]-图文视频-[{DouyinFileNameHelper.SanitizeLinuxFileName(item.Desc, item.AwemeId)}]合成失败!!!");
@@ -2178,11 +2198,14 @@ namespace dy.net.job
                 videoEntity.FileHash = string.Empty; // 合成视频没有原始文件哈希
                 videoEntity.VideoUrl = "/"; // 合成视频没有原始URL
                 videoEntity.ViedoType = VideoType;
+                videoEntity.OnlyImgOrOnlyMp3 = !config.DownImageVideo;
+                videoEntity.SavedFiles = JsonConvert.SerializeObject(savedFiles);
                 videoEntity.IsMergeVideo = 1;// 标记为图片合成视频
                 if (uploadedArtifacts?.Count > 0)
                     videoEntity.DynamicVideos = JsonConvert.SerializeObject(uploadedArtifacts);
 
 
+                WorkFileInventory.Refresh(videoEntity);
                 return videoEntity;
             }
             catch (Exception ex)
@@ -2206,6 +2229,13 @@ namespace dy.net.job
         /// <param name="cookie"></param>
         /// <param name="videos">要保存的视频实体列表</param>
         /// <returns>保存成功的视频数量</returns>
+        private string GetDownloadLogPrefix(DouyinCookie cookie, Aweme item, DouyinCollectCate cate)
+        {
+            var category = VideoType == VideoTypeEnum.dy_custom_collect && cate != null
+                ? $"[收藏夹：{cate.Name}]" : string.Empty;
+            return $"[{cookie.UserName}][{VideoType.GetDesc()}]{category}[作者：{item?.Author?.Nickname ?? ""}]";
+        }
+
         protected async Task<int> SaveVideos(DouyinCookie cookie, List<DouyinVideo> videos)
         {
             if (!videos.Any()) return 0;
@@ -2303,6 +2333,8 @@ namespace dy.net.job
         /// <param name="cookie">用户Cookie</param>
         /// <param name="item">视频信息</param>
         /// <returns>一个元组，包含头像保存路径和头像URL</returns>
+        private static readonly SemaphoreSlim AvatarDownloadLock = new(1, 1);
+
         protected async Task<string> DownAuthorAvatar(DouyinCookie cookie, Aweme item, AppConfig config)
         {
             if (config.CloseNfo) return string.Empty;
@@ -2314,18 +2346,23 @@ namespace dy.net.job
             // 拼接头像保存路径
             var avatarSavePath = CombineStoragePath(GetAuthorAvatarBasePath(cookie), $"{item.Author.Uid}.jpg");
             var avatarDir = ActiveStorageType.IsRemote() ? StoragePath.DirectoryName(avatarSavePath) : Path.GetDirectoryName(avatarSavePath);
-            EnsureStorageDirectory(avatarDir);
-            // 如果头像文件不存在，则下载
-            if (!await mediaStorageRouter.Resolve(ActiveStorageType).ExistsAsync(avatarSavePath))
+            await AvatarDownloadLock.WaitAsync();
+            try
             {
-                var result = await douyinHttpClientService.DownloadToStorageAsync(ActiveStorageType, avatarUrl, avatarSavePath, cookie.Cookies);
-                if (!result.Success)
+                EnsureStorageDirectory(avatarDir);
+                // 如果头像文件不存在，则下载
+                if (!await mediaStorageRouter.Resolve(ActiveStorageType).ExistsAsync(avatarSavePath))
                 {
-                    _currentItemWarnings.Add($"头像下载失败（{result.SourceHost ?? "未知来源"}/{result.HttpStatusCode?.ToString() ?? result.FailureKind.ToString()}）");
-                    return string.Empty;
+                    var result = await douyinHttpClientService.DownloadToStorageAsync(ActiveStorageType, avatarUrl, avatarSavePath, cookie.Cookies);
+                    if (!result.Success)
+                    {
+                        _currentItemWarnings.Add($"头像下载失败（{result.SourceHost ?? "未知来源"}/{result.HttpStatusCode?.ToString() ?? result.FailureKind.ToString()}）");
+                        return string.Empty;
+                    }
+                    avatarSavePath = result.ActualSavePath;
                 }
-                avatarSavePath = result.ActualSavePath;
             }
+            finally { AvatarDownloadLock.Release(); }
             return avatarSavePath;
         }
 
@@ -2388,7 +2425,12 @@ namespace dy.net.job
 
                     if (video.StorageType == StorageType.Local && !string.IsNullOrWhiteSpace(video.VideoSavePath))
                     {
-                        string directory = Path.GetDirectoryName(video.VideoSavePath);
+                        var safePath = UserPathGuard.ValidateFile(video.VideoSavePath, "视频保存路径", mustExist: false);
+                        if (File.Exists(safePath))
+                        {
+                            File.Delete(safePath);
+                        }
+                        string directory = Path.GetDirectoryName(safePath);
                         if (!string.IsNullOrWhiteSpace(directory) && Directory.Exists(directory) && Directory.GetFileSystemEntries(directory).Length == 0)
                             Directory.Delete(directory);
                     }

@@ -88,6 +88,22 @@ namespace dy.net.Controllers
             }
         }
 
+        /// <summary>保存当前 Compose 数据库连接，供解除环境变量绑定后继续连接旧库。</summary>
+        [HttpPost("database/prepare-migration")]
+        public IActionResult PrepareDatabaseMigration()
+        {
+            try
+            {
+                databaseMigrationService.PrepareMigration();
+                return ApiResult.Success(new { message = "当前数据库连接已保存。移除 Compose 数据库变量后重建，仍会连接原数据库。" });
+            }
+            catch (Exception ex)
+            {
+                Serilog.Log.Warning("准备数据库迁移失败：{ErrorType}", ex.GetType().Name);
+                return ApiResult.Fail("无法保存当前数据库连接，请检查持久化目录写入权限和后台日志");
+            }
+        }
+
         /// <summary>将当前数据库的业务数据迁移到 SQLite/MySQL/PostgreSQL。</summary>
         [HttpPost("database/migrate")]
         public IActionResult MigrateDatabase([FromBody] DatabaseMigrationRequest request)
@@ -129,75 +145,65 @@ namespace dy.net.Controllers
         /// 导出配置
         /// </summary>
         /// <returns></returns>
+        private static readonly SemaphoreSlim BackupImportGate = new(1, 1);
+
         [HttpGet("exportConf")]
-        public async Task<IActionResult> ExportConf()
-        {
-
-            // 1. 组装导出数据
-            var dto = new AppConfigImportDto()
-            {
-                follows = await douyinFollowService.GetHandFollows(),
-                conf = commonService.GetConfig(),
-                cookies = await douyinCookieService.GetAllAsync()
-            };
-
-            return ApiResult.Success(dto);
-
-        }
-
+        public async Task<IActionResult> ExportConf([FromServices] ConfigurationBackupService backups)
+            => ApiResult.Success(await backups.ExportAsync());
 
         [HttpPost("importConf")]
-        public async Task<IActionResult> ImportConf(AppConfigImportDto dto)
+        public async Task<IActionResult> ImportConf([FromBody] System.Text.Json.JsonElement data,
+            [FromServices] ConfigurationBackupService backups,
+            [FromServices] Quartz.ISchedulerFactory schedulerFactory)
         {
-            if (dto == null)
-                return ApiResult.Fail("json数据为空");
-
-            await HandleFollowsImport(dto.follows);
-            await HandleConfigImport(dto.conf);
-            await HandleCookiesImport(dto.cookies);
-
-            return ApiResult.Success();
-        }
-
-        private async Task HandleFollowsImport(List<DouyinFollowed> follows)
-        {
-            if (follows?.Count > 0)
+            if (!await BackupImportGate.WaitAsync(0)) return ApiResult.Fail("正在导入配置，请稍候");
+            Quartz.IScheduler scheduler = null;
+            var resume = false;
+            try
             {
-                var added = await douyinFollowService.AddHandFollows(follows);
-                if (added)
-                    Serilog.Log.Debug("关注列表导入成功");
-            }
-        }
-
-        private async Task HandleConfigImport(AppConfig conf)
-        {
-            if (conf == null) return;
-
-            if (conf.BatchCount > 30)
-            {
-                Serilog.Log.Debug("对不起，为了项目能长久稳定运行，还是最大不要超过30吧。。。");
-                conf.BatchCount = 30;
-            }
-
-            var updated = await commonService.UpdateConfig(conf);
-            if (updated)
-                Serilog.Log.Debug("系统配置导入成功");
-        }
-
-        private async Task HandleCookiesImport(List<DouyinCookie> cookies)
-        {
-            if (cookies?.Count > 0)
-            {
-                foreach (var cookie in cookies) ClearImportedSourceHealth(cookie);
-                if (commonService.GetConfig()?.StorageType.IsRemote() == true)
+                scheduler = await schedulerFactory.GetScheduler();
+                resume = !scheduler.InStandbyMode;
+                await scheduler.Standby();
+                if ((await scheduler.GetCurrentlyExecutingJobs()).Count > 0)
+                    return ApiResult.Fail("同步任务正在运行，请等待本轮任务结束后再导入配置");
+                await backups.ImportAsync(data);
+                // fork: 导入后清理来源健康状态；远端存储补齐默认相对路径并持久化
+                var importedCookies = await dyCookieService.GetAllAsync();
+                if (importedCookies?.Count > 0)
                 {
-                    foreach (var cookie in cookies) _webDavSettingsService.ApplyDefaultCookiePaths(cookie);
+                    var remoteStorage = commonService.GetConfig()?.StorageType.IsRemote() == true;
+                    foreach (var cookie in importedCookies)
+                    {
+                        ClearImportedSourceHealth(cookie);
+                        if (remoteStorage) _webDavSettingsService.ApplyDefaultCookiePaths(cookie);
+                        await dyCookieService.UpdateAsync(cookie);
+                    }
                 }
-                var imported = await douyinCookieService.ImportCookies(cookies);
-                if (imported)
-                    Serilog.Log.Debug("抖音Cookie配置导入成功");
+                try
+                {
+                    var config = commonService.GetConfig();
+                    if (config != null && !await quartzJobService.InitOrReStartAllJobs(config.Cron.ToString()))
+                        return ApiResult.Success(new { message = "配置已导入；同步调度未启动，请检查账号启用状态和日志，必要时重启服务" });
+                }
+                catch (Exception ex)
+                {
+                    Serilog.Log.Error(ex, "配置已导入，但刷新同步调度失败");
+                    return ApiResult.Success(new { message = "配置已导入，但刷新同步调度失败，请重启服务" });
+                }
+                return ApiResult.Success(new { message = "配置导入成功，已刷新同步调度" });
+            }
+            catch (Exception ex)
+            {
+                Serilog.Log.Warning("配置导入失败：{ErrorType}", ex.GetType().Name);
+                return ApiResult.Fail(ex is InvalidOperationException ? ex.Message : "配置导入失败，请检查备份格式和后台日志；本次数据写入已回滚");
+            }
+            finally
+            {
+                try { if (resume && scheduler != null) await scheduler.Start(); }
+                finally { BackupImportGate.Release(); }
             }
         }
+
         /// <summary>
         /// 分页查询
         /// </summary>
@@ -251,10 +257,17 @@ namespace dy.net.Controllers
         [AllowAnonymous]
         public async Task<IActionResult> FastResetCookie([FromBody] DouyinCookieResetDto dto)
         {
-            var cookieValid = await httpClientService.CheckCookie(new DouyinCookie { Cookies = dto.cookie });
+            var cookie = DouyinWebSigner.SanitizeCookieString(dto?.cookie);
+            // 校验时复用该账号已保存的 secUserId（走关注列表校验）；没有时走收藏列表校验
+            var existing = string.IsNullOrWhiteSpace(dto?.id) ? null : await dyCookieService.GetByIdAsync(dto.id);
+            var cookieValid = await httpClientService.CheckCookie(new DouyinCookie
+            {
+                Cookies = cookie,
+                SecUserId = existing?.SecUserId
+            });
             if (!cookieValid)
                 return ApiResult.Fail("Cookie无效或已过期，请按照文档提示重新获取有效Cookie，不要使用插件获取cookie");
-            var result = await dyCookieService.FastResetCookie(dto.id, dto.cookie);
+            var result = await dyCookieService.FastResetCookie(dto.id, cookie);
             if (result)
             {
                 if (!string.IsNullOrWhiteSpace(dto.id)) await _videoTaskService.ResetSourceHealthAsync(dto.id);
@@ -279,6 +292,13 @@ namespace dy.net.Controllers
             return ApiResult.Success();
         }
 
+
+        /// <summary>Checks QR browser availability without creating a login session.</summary>
+        [HttpGet("qr/available")]
+        public async Task<IActionResult> GetQrLoginAvailability(CancellationToken cancellationToken)
+        {
+            return ApiResult.Success(new { available = await dy.net.utils.QrBrowserProvider.IsAvailableAsync(cancellationToken) });
+        }
 
         /// <summary>
         /// 开始扫码登录：后台打开抖音登录页，返回会话 id
@@ -352,6 +372,7 @@ namespace dy.net.Controllers
                 return ApiResult.Fail(Message);
 
             RemoveCookieLineString(dyUserCookies);
+            dyUserCookies.SecUserId = DouyinWebSigner.NormalizeSecUserId(dyUserCookies.SecUserId);
 
             // 3. Cookie 有效性校验
             var cookieValid = await httpClientService.CheckCookie(dyUserCookies);
@@ -398,7 +419,11 @@ namespace dy.net.Controllers
             return ApiResult.Success();
         }
 
-        private static (bool Success, string Message) ValidatePaths(DouyinCookie cookie, StorageType storageType)
+        /// <summary>
+        /// 校验用户填写的保存目录。远端存储校验 OpenList 相对路径；本地路径先通过安全守卫规范化，
+        /// 再检查当前进程是否真的能读写，不能把请求参数直接交给文件操作。
+        /// </summary>
+        private static (bool Success, string Message) ValidatePaths(DouyinCookie cookie, StorageType storageType, bool requirePrimary = true)
         {
             if (storageType.IsRemote())
             {
@@ -420,31 +445,70 @@ namespace dy.net.Controllers
                 return (true, string.Empty);
             }
 
-            var pathsToCheck = new Dictionary<string, string>
-    {
-        { "收藏存储路径", cookie.SavePath },
-        { "喜欢视频存储路径", cookie.FavSavePath },
-        { "上传视频存储路径", cookie.UpSavePath },
-        // { "图片存储路径", cookie.ImgSavePath } // 可随时启用
-    };
-
-            foreach (var (label, path) in pathsToCheck)
-            {
-                if (!string.IsNullOrWhiteSpace(path))
-                {
-                    if (!DouyinFileUtils.HasDirectoryReadWritePermission(path))
-                    {
-                        return (false, $"请在飞牛应用设置里面将 {path} 添加读写权限（{label}）");
-                    }
-                }
-            }
-
-            if (string.IsNullOrWhiteSpace(cookie.SavePath))
+            if (requirePrimary && string.IsNullOrWhiteSpace(cookie.SavePath))
             {
                 return (false, "收藏存储路径不能为空");
             }
 
+            var pathsToCheck = new (string Label, Func<string> Get, Action<string> Set)[]
+            {
+                ("收藏存储路径", () => cookie.SavePath, value => cookie.SavePath = value),
+                ("喜欢视频存储路径", () => cookie.FavSavePath, value => cookie.FavSavePath = value),
+                ("博主视频存储路径", () => cookie.UpSavePath, value => cookie.UpSavePath = value),
+                ("合集存储路径", () => cookie.MixPath, value => cookie.MixPath = value),
+                ("短剧存储路径", () => cookie.SeriesPath, value => cookie.SeriesPath = value)
+            };
+
+            foreach (var (label, get, set) in pathsToCheck)
+            {
+                var path = get();
+                if (string.IsNullOrWhiteSpace(path))
+                    continue;
+
+                string safePath;
+                try
+                {
+                    safePath = UserPathGuard.ValidateDirectory(path, label, mustExist: true);
+                }
+                catch (UserPathException ex)
+                {
+                    return (false, ex.Message);
+                }
+
+                set(safePath);
+
+                if (!DouyinFileUtils.HasDirectoryReadWritePermission(safePath))
+                {
+                    return (false, $"请在飞牛应用设置里面将 {safePath} 添加读写权限（{label}）");
+                }
+            }
+
             return (true, string.Empty);
+        }
+
+        /// <summary>校验配置里由用户填写的路径字段，避免把任意路径写进数据库后直接用于读写。</summary>
+        private static string ValidateAppConfigPaths(AppConfig config)
+        {
+            if (config == null)
+                return "配置不能为空";
+
+            try
+            {
+                if (UserPathGuard.IsFnos && !string.IsNullOrWhiteSpace(config.AudioExportPath))
+                {
+                    config.AudioExportPath = UserPathGuard.ValidateDirectory(
+                        config.AudioExportPath, "音频导出路径", mustExist: false);
+                }
+
+                config.StorageExpansionRoots = UserPathGuard.NormalizeStorageExpansionRoots(
+                    config.StorageExpansionRoots);
+
+                return null;
+            }
+            catch (UserPathException ex)
+            {
+                return ex.Message;
+            }
         }
 
 
@@ -482,6 +546,11 @@ namespace dy.net.Controllers
             }
 
             RemoveCookieLineString(dyUserCookies);
+            dyUserCookies.SecUserId = DouyinWebSigner.NormalizeSecUserId(dyUserCookies.SecUserId);
+
+            var (pathValid, pathMessage) = ValidatePaths(dyUserCookies, storageType, requirePrimary: false);
+            if (!pathValid)
+                return ApiResult.Fail(pathMessage);
 
             var checkCk = await httpClientService.CheckCookie(dyUserCookies);
             if (!checkCk)
@@ -498,7 +567,7 @@ namespace dy.net.Controllers
                 if (result)
                 {
                     await ReStartJobAsync();
-                    return ApiResult.Success();
+                    return ApiResult.Success(new { id = dyUserCookies.Id });
                 }
                 return ApiResult.Fail("添加失败");
             }
@@ -509,7 +578,7 @@ namespace dy.net.Controllers
                 {
                     await _videoTaskService.ResetSourceHealthAsync(dyUserCookies.Id);
                     await ReStartJobAsync();
-                    return ApiResult.Success();
+                    return ApiResult.Success(new { id = dyUserCookies.Id });
                 }
                 return ApiResult.Fail("更新失败");
             }
@@ -520,9 +589,7 @@ namespace dy.net.Controllers
         {
             if (dyUserCookies != null && !string.IsNullOrWhiteSpace(dyUserCookies.Cookies))
             {
-                var s = dyUserCookies.Cookies.Replace("\\r\\n", "\r\n");
-                var ss = s.Trim(new char[] { '\r', '\n' });
-                dyUserCookies.Cookies = ss;
+                dyUserCookies.Cookies = DouyinWebSigner.SanitizeCookieString(dyUserCookies.Cookies);
             }
         }
 
@@ -563,6 +630,12 @@ namespace dy.net.Controllers
         [HttpPost("UpdateConfig")]
         public async Task<IActionResult> UpdateConfig(AppConfig config)
         {
+            var pathError = ValidateAppConfigPaths(config);
+            if (pathError != null)
+            {
+                return ApiResult.Fail(pathError);
+            }
+
             var update = await commonService.UpdateConfig(config);
             if (update)
             {
@@ -608,13 +681,13 @@ namespace dy.net.Controllers
         /// </summary>
         /// <returns></returns>
         [HttpGet("mytag")]
-        public async Task<IActionResult> GetMyTag()
+        public async Task<IActionResult> GetMyTag([FromServices] ImageUpdateService images)
         {
             var deploy = Appsettings.Get("deploy");
             var tag = Appsettings.Get("tagName");
             tag = deploy == "fn" ? "fn_" + Appsettings.Get("fnVersion") : tag;
             deploy = deploy == "fn" ? "fnos" : "docker";
-            return ApiResult.Success(new { tag, deploy });
+            return ApiResult.Success(new { tag, deploy, builtAt = Environment.GetEnvironmentVariable("DYSYNC_BUILD_TIME"), source = await images.GetSourceAsync() });
         }
 
         /// <summary>列出 Docker Compose 中挂载到容器、且挂载目录名以 dyapp_ 开头的扩展存储根目录。</summary>
@@ -650,13 +723,13 @@ namespace dy.net.Controllers
 
         [AllowAnonymous]
         [HttpGet("checktag")]
-        public async Task<IActionResult> CheckTag()
+        public async Task<IActionResult> CheckTag([FromServices] ImageUpdateService images)
         {
 
             var deploy = Appsettings.Get("deploy");
             if (string.IsNullOrWhiteSpace(deploy))
             {
-                return await GetDockerTagVersions();
+                return await GetDockerTagVersions(images, HttpContext.RequestAborted);
             }
             else
             {
@@ -666,31 +739,28 @@ namespace dy.net.Controllers
                 }
                 else
                 {
-                    return await GetDockerTagVersions();
+                    return await GetDockerTagVersions(images, HttpContext.RequestAborted);
                 }
             }
 
 
         }
 
-        private static async Task<IActionResult> GetDockerTagVersions()
+        private static async Task<IActionResult> GetDockerTagVersions(ImageUpdateService images, CancellationToken token)
         {
-            var data = await JianZhiChuHttpHelper.GetTenImage(Appsettings.Get("tagName"));
-            if (data.IsSuccessStatusCode)
+            try
             {
-                var content = await data.Content.ReadAsStringAsync();
-
-                var tagData = JsonConvert.DeserializeObject<DouyinApiResponse<List<string>>>(content);
-                if (tagData != null && tagData.Data != null && tagData.Data.Count > 0)
-                    return ApiResult.Success(tagData.Data);
-                return ApiResult.Fail();
+                var catalog = await images.GetCatalogAsync(token, force: true);
+                var tags = new List<string> { Appsettings.Get("tagName") };
+                tags.AddRange(catalog.Images.OrderBy(x => x.PushedAt).Select(x => x.Tag));
+                return ApiResult.Success(tags.Where(x => !string.IsNullOrWhiteSpace(x)).Distinct().ToList());
             }
-            else
+            catch (Exception ex) when (!token.IsCancellationRequested)
             {
-                return ApiResult.Fail("请求失败");
+                Serilog.Log.Warning(ex, "镜像版本列表查询失败");
+                return ApiResult.Fail(ImageUpdateService.DescribeFailure(ex));
             }
         }
-
         /// <summary>
         /// 查询mp3目录下有没有音频文件
         /// </summary>
@@ -733,19 +803,58 @@ namespace dy.net.Controllers
         [HttpGet("getmp3")]
         public async Task<IActionResult> GetMp3([FromQuery] string name)
         {
-            var path = Path.Combine(AppContext.BaseDirectory, "mp3", name);
-            if (!string.IsNullOrWhiteSpace(ServiceExtension.FnDataFolder))
+            // 只允许应用内置音频目录下的单个音频文件，禁止任何目录成分。
+            string safeName;
+            try
             {
-                path = Path.Combine(ServiceExtension.FnDataFolder, name);
+                safeName = UserPathGuard.ValidateFileName(name, "音频文件名");
+            }
+            catch (UserPathException)
+            {
+                return ApiResult.Fail("文件不存在");
             }
 
-            if (System.IO.File.Exists(path))
+            var extension = Path.GetExtension(safeName);
+            if (!string.Equals(extension, ".mp3", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(extension, ".wav", StringComparison.OrdinalIgnoreCase))
             {
+                return ApiResult.Fail("文件不存在");
+            }
+
+            var root = string.IsNullOrWhiteSpace(ServiceExtension.FnDataFolder)
+                ? Path.Combine(AppContext.BaseDirectory, "mp3")
+                : ServiceExtension.FnDataFolder;
+
+            string fullPath;
+            string rootPath;
+            try
+            {
+                rootPath = Path.GetFullPath(root);
+                fullPath = Path.GetFullPath(Path.Combine(rootPath, safeName));
+            }
+            catch (Exception)
+            {
+                return ApiResult.Fail("文件不存在");
+            }
+
+            if (!UserPathGuard.IsUnder(fullPath, rootPath))
+            {
+                return ApiResult.Fail("文件不存在");
+            }
+
+            if (System.IO.File.Exists(fullPath))
+            {
+                // 防止音频目录里被放入指向目录外的符号链接。
+                if (!UserPathGuard.IsRealFileUnder(fullPath, rootPath))
+                {
+                    return ApiResult.Fail("文件不存在");
+                }
+
                 //返回mp3文件流
-                var fileStream = new FileStream(path, FileMode.Open, FileAccess.Read);
+                var fileStream = new FileStream(fullPath, FileMode.Open, FileAccess.Read);
                 return new FileStreamResult(fileStream, "audio/mpeg")
                 {
-                    FileDownloadName = name
+                    FileDownloadName = safeName
                 };
             }
             else

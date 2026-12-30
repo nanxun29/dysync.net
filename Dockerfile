@@ -49,4 +49,10 @@ VOLUME ["/data"]
 EXPOSE 10101
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
   CMD curl -fsS http://127.0.0.1:10101/ >/dev/null || exit 1
+ARG BUILD_TIME=""
+ARG CHANGELOG=""
+ENV DYSYNC_BUILD_TIME=${BUILD_TIME}
+ENV DYSYNC_CHANGELOG=${CHANGELOG}
+LABEL net.dysync.build-time=${BUILD_TIME}
+LABEL net.dysync.changelog="${CHANGELOG}"
 ENTRYPOINT ["dotnet", "dy.net.dll", "/data"]

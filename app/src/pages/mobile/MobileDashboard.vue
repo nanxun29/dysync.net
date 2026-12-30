@@ -21,10 +21,10 @@
                   <div class="summary-stat-divider"></div>
 
                   <div class="summary-stat-item">
-                    <span class="summary-stat-label">存储总计</span>
+                    <span class="summary-stat-label">占用磁盘</span>
                     <div class="stat-value size-count">
                       {{ fileSizeTotal }}
-                      <span class="value-label">G</span>
+                      <span class="value-label">GiB</span>
                     </div>
                   </div>
                 </div>
@@ -221,7 +221,7 @@
           <a-option value="closeSync">未开启同步</a-option>
         </a-select> -->
         <div class="search-wrapper">
-          <a-input v-model:value="quaryData.followUserName" placeholder="搜索博主名称或抖音号" allow-clear @pressEnter="handleSearch" @search="handleSearch" class="follow-search-input" />
+          <AuthorAutocomplete v-model:value="quaryData.followUserName" source="follows" :account-id="activeFollowTabKey" placeholder="搜索博主名称或抖音号" @pressEnter="handleSearch" class="follow-search-input" />
         </div>
         <div class="follow-actions">
           <a-button class="follow-btn sync-btn" @click="handleRefreshFollowList" :loading="isFollowListSyncing" :disabled="isFollowVideoSyncing" title="刷新关注列表" aria-label="刷新关注列表">
@@ -314,6 +314,10 @@
                   <span class="full-sync-label">全量</span>
                   <a-switch v-model:checked="item.fullSync" size="small" @change="(checked) => handleSyncChange(item, checked)" :disabled="item.isSaving" />
                 </div>
+                <label v-if="item.openSync" class="full-sync-area">
+                  <span class="full-sync-label">原画</span>
+                  <a-switch v-model:checked="item.downloadOriginalQuality" size="small" @change="uploadSyncStatus(item)" :disabled="item.isSaving" :aria-label="`${item.uperName}原画下载`" />
+                </label>
               </div>
             </div>
           </div>
@@ -444,6 +448,7 @@ import { ref, computed, onMounted, onUnmounted, UnwrapRef, reactive, nextTick, w
 import { useRouter } from 'vue-router';
 import { message, Spin, Empty, Tooltip, Modal, Form, FormInstance } from 'ant-design-vue';
 import { useApiStore } from '@/store';
+import AuthorAutocomplete from '@/components/AuthorAutocomplete.vue';
 import {
   CloseOutlined,
   SearchOutlined,
@@ -499,6 +504,7 @@ interface FollowItem {
   uperAvatar: string;
   fullSync: boolean;
   openSync: boolean;
+  downloadOriginalQuality: boolean;
   savePath?: string;
   isEditing: boolean;
   isSaving?: boolean;
@@ -592,9 +598,7 @@ const debugLogCount = computed(() =>
   logs.value.reduce((count, log) => count + (getLogType(log) === 'DEBUG' ? 1 : 0), 0)
 );
 
-const infoLogCount = computed(() =>
-  logs.value.reduce((count, log) => count + (getLogType(log) === 'INFO' ? 1 : 0), 0)
-);
+const infoLogCount = computed(() => logs.value.reduce((count, log) => count + (getLogType(log) === 'INFO' ? 1 : 0), 0));
 
 const errorLogCount = computed(() =>
   logs.value.reduce((count, log) => count + (getLogType(log) === 'ERROR' ? 1 : 0), 0)
@@ -836,6 +840,8 @@ const closeVideoPlayer = () => {
   videoPlayerRef.value?.pause();
 };
 const handleVideoError = () => {
+  // 关闭弹窗清空 src 时浏览器也会触发 error，弹窗已关闭或地址为空时忽略
+  if (!showVideoPlayer.value || !videoPlayUrl.value) return;
   videoError.value = true;
 };
 const onVideoPause = () => {
@@ -920,6 +926,7 @@ const GetFollows = (isReset = false) => {
         // 格式化数据
         const formattedData = newData.map((item) => ({
           ...item,
+          downloadOriginalQuality: item.downloadOriginalQuality ?? false,
           isSaving: false,
           isEditing: item.isEditing ?? false,
           uperId: item.uperId || item.id,
@@ -1029,6 +1036,7 @@ const uploadSyncStatus = (item: FollowItem) => {
       Id: item.id,
       OpenSync: item.openSync,
       FullSync: item.fullSync,
+      DownloadOriginalQuality: item.downloadOriginalQuality,
       SavePath: item.savePath,
       uperId: item.uperId,
     })
@@ -1407,7 +1415,6 @@ html.dark-mode .enable-sync-area {
 html.dark-mode .enable-sync-label {
   color: #9fc4ec;
 }
-
 </style>
 
 <style scoped>

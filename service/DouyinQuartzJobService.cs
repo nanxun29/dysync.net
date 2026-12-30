@@ -30,7 +30,7 @@ namespace dy.net.service
                     typeof(DouyinCollectSyncJob),
                     "dy.job.key.collect",
                     "dy.trigger.key.collect",
-                    "抖音收藏同步任务")
+                    "抖音收藏同步任务（自定义收藏夹、默认收藏）")
             },
             {
                 VideoTypeEnum.dy_favorite,
@@ -55,14 +55,6 @@ namespace dy.net.service
                     "dy.job.key.follow_user",
                     "dy.trigger.key.follow_user",
                     "抖音关注列表同步任务")
-            },
-            {
-                VideoTypeEnum.dy_custom_collect,
-                new JobConfig(
-                    typeof(DouyinCollectCustomSyncJob),
-                    "dy.job.key.custom_collect",
-                    "dy.trigger.key.custom_collect",
-                    "抖音自定义收藏夹列表同步任务")
             },
             {
                VideoTypeEnum.dy_mix,
@@ -120,7 +112,6 @@ namespace dy.net.service
             if (enabled.IsFavoriteEnabled) types.Add(VideoTypeEnum.dy_favorite);
             if (enabled.IsCollectEnabled) types.Add(VideoTypeEnum.dy_collects);
             if (enabled.IsFollowedEnabled) types.Add(VideoTypeEnum.dy_follows);
-            if (enabled.IsCustomCollectEnabled) types.Add(VideoTypeEnum.dy_custom_collect);
             if (enabled.IsMixEnabled) types.Add(VideoTypeEnum.dy_mix);
             if (enabled.IsSeriesEnabled) types.Add(VideoTypeEnum.dy_series);
             if (types.Count == 0) throw new InvalidOperationException("没有已启用且路径完整的视频同步类型。");
@@ -256,7 +247,6 @@ namespace dy.net.service
                         VideoTypeEnum.dy_favorite => taskEnableConditions.IsFavoriteEnabled,
                         VideoTypeEnum.dy_collects => taskEnableConditions.IsCollectEnabled,
                         VideoTypeEnum.dy_follows => taskEnableConditions.IsFollowedEnabled,
-                        VideoTypeEnum.dy_custom_collect => taskEnableConditions.IsCustomCollectEnabled,
                         VideoTypeEnum.dy_mix => taskEnableConditions.IsMixEnabled,
                         VideoTypeEnum.dy_series => taskEnableConditions.IsSeriesEnabled,
                         _ => false
@@ -364,12 +354,11 @@ namespace dy.net.service
 
             return new TaskEnableConditions
             {
-                IsCollectEnabled = cookies.Any(x => x.DownCollect && !x.UseCollectFolder && HasPath(x, VideoTypeEnum.dy_collects)),
+                IsCollectEnabled = cookies.Any(x => (x.DownCollect || x.UseCollectFolder) && HasPath(x, VideoTypeEnum.dy_collects)),
                 IsFavoriteEnabled = cookies.Any(x => x.DownFavorite && HasPath(x, VideoTypeEnum.dy_favorite)),
                 IsFollowedEnabled = cookies.Any(x => x.DownFollowd && HasPath(x, VideoTypeEnum.dy_follows)),
                 IsMixEnabled = cookies.Any(x => x.DownMix && HasPath(x, VideoTypeEnum.dy_mix)),
-                IsSeriesEnabled = cookies.Any(x => x.DownSeries && HasPath(x, VideoTypeEnum.dy_series)),
-                IsCustomCollectEnabled = cookies.Any(x => x.UseCollectFolder && HasPath(x, VideoTypeEnum.dy_custom_collect))
+                IsSeriesEnabled = cookies.Any(x => x.DownSeries && HasPath(x, VideoTypeEnum.dy_series))
             };
         }
 
@@ -378,7 +367,7 @@ namespace dy.net.service
             return jobKey switch
             {
                 VideoTypeEnum.dy_favorite => "点赞",
-                VideoTypeEnum.dy_collects => "收藏",
+                VideoTypeEnum.dy_collects => "收藏（自定义收藏夹、默认收藏）",
                 VideoTypeEnum.dy_follows => "关注作品",
                 VideoTypeEnum.dy_followuser => "关注列表",
                 VideoTypeEnum.dy_custom_collect => "自定义收藏夹",
@@ -394,7 +383,7 @@ namespace dy.net.service
             bool hasSyncEnabledCookie = jobKey switch
             {
                 VideoTypeEnum.dy_favorite => cookies.Any(x => x.DownFavorite),
-                VideoTypeEnum.dy_collects => cookies.Any(x => x.DownCollect && !x.UseCollectFolder),
+                VideoTypeEnum.dy_collects => cookies.Any(x => x.DownCollect || x.UseCollectFolder),
                 VideoTypeEnum.dy_follows => cookies.Any(x => x.DownFollowd),
                 VideoTypeEnum.dy_custom_collect => cookies.Any(x => x.UseCollectFolder),
                 VideoTypeEnum.dy_mix => cookies.Any(x => x.DownMix),
@@ -408,7 +397,7 @@ namespace dy.net.service
             bool hasConfiguredPath = jobKey switch
             {
                 VideoTypeEnum.dy_favorite => cookies.Any(x => x.DownFavorite && !string.IsNullOrWhiteSpace(x.FavSavePath)),
-                VideoTypeEnum.dy_collects => cookies.Any(x => x.DownCollect && !x.UseCollectFolder && !string.IsNullOrWhiteSpace(x.SavePath)),
+                VideoTypeEnum.dy_collects => cookies.Any(x => (x.DownCollect || x.UseCollectFolder) && !string.IsNullOrWhiteSpace(x.SavePath)),
                 VideoTypeEnum.dy_follows => cookies.Any(x => x.DownFollowd && !string.IsNullOrWhiteSpace(x.UpSavePath)),
                 VideoTypeEnum.dy_custom_collect => cookies.Any(x => x.UseCollectFolder && !string.IsNullOrWhiteSpace(x.SavePath)),
                 VideoTypeEnum.dy_mix => cookies.Any(x => x.DownMix && !string.IsNullOrWhiteSpace(x.MixPath)),
@@ -460,6 +449,8 @@ namespace dy.net.service
         private static async Task RemoveAllExistingJobs(IScheduler scheduler)
         {
             var jobKeys = JobConfigs.Values.Select(config => new JobKey(config.JobKey, DefaultJobGroup)).ToList();
+            // Remove the persisted standalone job left by older versions as well.
+            jobKeys.Add(new JobKey("dy.job.key.custom_collect", DefaultJobGroup));
             foreach (var jobKey in jobKeys)
             {
                 if (await scheduler.CheckExists(jobKey))
@@ -478,6 +469,7 @@ namespace dy.net.service
         /// <returns>是否启动成功</returns>
         public async Task<bool> StartJobAsync(VideoTypeEnum configKey, string expression)
         {
+            if (configKey == VideoTypeEnum.dy_custom_collect) configKey = VideoTypeEnum.dy_collects;
             if (!JobConfigs.TryGetValue(configKey, out var jobConfig))
             {
                 Log.Error("【quartz】找不到任务配置: {ConfigKey}", configKey);
@@ -487,6 +479,8 @@ namespace dy.net.service
             try
             {
                 var scheduler = await _schedulerFactory.GetScheduler();
+                if (configKey == VideoTypeEnum.dy_collects)
+                    await RemoveExistingJobAsync(scheduler, new JobKey("dy.job.key.custom_collect", DefaultJobGroup));
                 var jobKey = new JobKey(jobConfig.JobKey, DefaultJobGroup);
                 var triggerKey = new TriggerKey(jobConfig.TriggerKey, DefaultJobGroup);
 
@@ -630,7 +624,6 @@ namespace dy.net.service
             public bool IsFollowedEnabled { get; set; }
             public bool IsMixEnabled { get; set; }
             public bool IsSeriesEnabled { get; set; }
-            public bool IsCustomCollectEnabled { get; set; }
         }
     }
 }

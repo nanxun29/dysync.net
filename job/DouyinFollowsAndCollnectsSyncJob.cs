@@ -61,94 +61,86 @@ namespace dy.net.job
 
             foreach (var ck in cookies)
             {
-                await DouyinSyncRequestGate.EnterAsync(ck.Id, context.CancellationToken);
-                try
+                //同步关注列表
+                await SyncFollowListAsync(ck, conf, context.CancellationToken);
+                if (ck.UseCollectFolder || ck.DownMix || ck.DownSeries)
                 {
-                    //同步关注列表
-                    await SyncFollowListAsync(ck, conf, context.CancellationToken);
-                    if (ck.UseCollectFolder || ck.DownMix || ck.DownSeries)
+                    await DelayBetweenRequestsAsync(context.CancellationToken);
+                }
+
+                if (ck.UseCollectFolder)
+                {
+                    await SyncCollectGenericAsync(ck, VideoTypeEnum.dy_custom_collect,
+                    (cookie, offset) => _douyinService.SyncCollectFolderList(cookie.Cookies, offset),
+                    item => new DouyinCollectCate
+                    {
+                        CookieId = ck.Id,
+                        CateType = VideoTypeEnum.dy_custom_collect,
+                        Name = item.CollectsName,
+                        Sync = false,
+                        XId = item.CollectsId,
+                        Total = item.TotalNumber
+                    },
+                    data => data?.HasMore ?? false,
+                    data => data?.Cursor.ToString() ?? "0",
+                    data => data?.CollectsList,
+                    LOG_TAG_COLLECT,
+                        context.CancellationToken);
+
+                    if (ck.DownMix || ck.DownSeries)
                     {
                         await DelayBetweenRequestsAsync(context.CancellationToken);
                     }
+                }
 
-                    if (ck.UseCollectFolder)
+                if (ck.DownMix)
+                {
+                    await SyncCollectGenericAsync(ck, VideoTypeEnum.dy_mix,
+                    (cookie, offset) => _douyinService.SyncMixList(cookie.Cookies, offset),
+                    item => new DouyinCollectCate
                     {
-                        await SyncCollectGenericAsync(ck, VideoTypeEnum.dy_custom_collect,
-                        (cookie, offset) => _douyinService.SyncCollectFolderList(cookie.Cookies, offset),
-                        item => new DouyinCollectCate
-                        {
-                            CookieId = ck.Id,
-                            CateType = VideoTypeEnum.dy_custom_collect,
-                            Name = item.CollectsName,
-                            Sync = false,
-                            XId = item.CollectsId,
-                            Total = item.TotalNumber
-                        },
-                        data => data?.HasMore ?? false,
-                        data => data?.Cursor.ToString() ?? "0",
-                        data => data?.CollectsList,
-                        LOG_TAG_COLLECT,
-                            context.CancellationToken);
-
-                        if (ck.DownMix || ck.DownSeries)
-                        {
-                            await DelayBetweenRequestsAsync(context.CancellationToken);
-                        }
-                    }
-
-                    if (ck.DownMix)
-                    {
-                        await SyncCollectGenericAsync(ck, VideoTypeEnum.dy_mix,
-                        (cookie, offset) => _douyinService.SyncMixList(cookie.Cookies, offset),
-                        item => new DouyinCollectCate
-                        {
-                            CookieId = ck.Id,
-                            CateType = VideoTypeEnum.dy_mix,
-                            Name = item.MixName,
-                            Sync = false,
-                            XId = item.MixId,
-                            Total = item?.Statis?.UpdatedToEpisode ?? 0,
-                            CoverUrl = item.CoverUrl?.UrlList?.LastOrDefault()
-                        },
-                        data => (data?.HasMore ?? 0) == 1,
-                        data => data?.Cursor.ToString() ?? "0",
-                        data => data?.MixInfos,
-                        LOG_TAG_MIX,
-                            context.CancellationToken);
-
-                        if (ck.DownSeries)
-                        {
-                            await DelayBetweenRequestsAsync(context.CancellationToken);
-                        }
-                    }
+                        CookieId = ck.Id,
+                        CateType = VideoTypeEnum.dy_mix,
+                        Name = item.MixName,
+                        Sync = false,
+                        XId = item.MixId,
+                        Total = item?.Statis?.UpdatedToEpisode ?? 0,
+                        CoverUrl = item.CoverUrl?.UrlList?.LastOrDefault()
+                    },
+                    data => (data?.HasMore ?? 0) == 1,
+                    data => data?.Cursor.ToString() ?? "0",
+                    data => data?.MixInfos,
+                    LOG_TAG_MIX,
+                        context.CancellationToken);
 
                     if (ck.DownSeries)
                     {
-                        await SyncCollectGenericAsync(ck, VideoTypeEnum.dy_series,
-                        (cookie, offset) => _douyinService.SyncSeriesList(cookie.Cookies, offset),
-                        item => new DouyinCollectCate
-                        {
-                            CookieId = ck.Id,
-                            CateType = VideoTypeEnum.dy_series,
-                            Name = item.SeriesName,
-                            Sync = false,
-                            XId = item.SeriesId,
-                            Total = item?.Stats?.TotalEpisodeCount ?? 0,
-                            CoverUrl = item.CoverImage?.ImageUrlList?.FirstOrDefault()
-                        },
-                        data => (data?.HasMore ?? 0) == 1,
-                        data => data?.Cursor.ToString() ?? "0",
-                        data => data?.SeriesList,
-                        LOG_TAG_SERIES,
-                            context.CancellationToken);
+                        await DelayBetweenRequestsAsync(context.CancellationToken);
                     }
+                }
 
-                    Log.Information($"[{ck.UserName}][基础数据]同步完成，包括 [收藏列表、关注列表、合集列表、短剧列表],这不是同步视频！！！ ");
-                }
-                finally
+                if (ck.DownSeries)
                 {
-                    DouyinSyncRequestGate.Exit(ck.Id);
+                    await SyncCollectGenericAsync(ck, VideoTypeEnum.dy_series,
+                    (cookie, offset) => _douyinService.SyncSeriesList(cookie.Cookies, offset),
+                    item => new DouyinCollectCate
+                    {
+                        CookieId = ck.Id,
+                        CateType = VideoTypeEnum.dy_series,
+                        Name = item.SeriesName,
+                        Sync = false,
+                        XId = item.SeriesId,
+                        Total = item?.Stats?.TotalEpisodeCount ?? 0,
+                        CoverUrl = item.CoverImage?.ImageUrlList?.FirstOrDefault()
+                    },
+                    data => (data?.HasMore ?? 0) == 1,
+                    data => data?.Cursor.ToString() ?? "0",
+                    data => data?.SeriesList,
+                    LOG_TAG_SERIES,
+                        context.CancellationToken);
                 }
+
+                Log.Information($"[{ck.UserName}][基础数据]同步完成，包括 [收藏列表、关注列表、合集列表、短剧列表],这不是同步视频！！！ ");
             }
 
         }
@@ -198,7 +190,8 @@ namespace dy.net.job
                     if (currentItems?.Any() == true)
                     {
                         collectDataList.AddRange(currentItems.Select(entityConvertFunc));
-                        Log.Information($"[{cookie.UserName}][{logTag}]：获取{currentItems.Count}条，累计{collectDataList.Count}条");
+                        if (cateType != VideoTypeEnum.dy_mix)
+                            Log.Information($"[{cookie.UserName}][{logTag}]：获取{currentItems.Count}条，累计{collectDataList.Count}条");
                     }
 
                     if (hasMore)
@@ -206,6 +199,9 @@ namespace dy.net.job
                         await DelayBetweenRequestsAsync(cancellationToken);
                     }
                 }
+
+                if (cateType == VideoTypeEnum.dy_mix && collectDataList.Any())
+                    Log.Information("[{UserName}][{LogTag}]：本轮累计获取{Count}条", cookie.UserName, logTag, collectDataList.Count);
 
                 // 4. 同步到数据库
                 if (collectDataList.Any())

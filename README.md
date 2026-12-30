@@ -1,3 +1,10 @@
+> [!WARNING]
+> **本项目已停止维护！新版已改用 Go 语言开发，暂不开源。**
+>
+> **正在使用 Docker `latest` 标签的用户请谨慎更新：更新后将直接切换至 Go 版本。建议暂时不要直接更新最新版，即使收到更新提示，也请先不要更新。**
+
+---
+
 # dysync.net - 抖音同步工具（抖小云）
 
 `dysync.net` 是一款基于 **.NET Core ** 和 **Vue** 开发的工具，用于同步抖音收藏夹、「我喜欢」的视频及指定博主作品，支持多账号同步，内置视频信息刮削功能，同步后的视频可直接在 Emby 或 Jellyfin 中播放。
@@ -140,6 +147,12 @@ Cookie 及 `sec_user_id` 是同步功能的核心，需严格按步骤获取，�
 - 没有配置浏览器时点扫码会提示不可用，不影响其他功能。
 
 ---
+
+### 1.4 已登录浏览器的 Cookie 小工具
+
+Chrome / Edge 已登录抖音时，可下载 [Cookie 获取工具](wwwroot/douyin-cookie.zip)，也可点击应用右上角的插件图标下载并查看安装说明。点击「获取 Cookie」会刷新当前抖音页，仅从用户信息或社交计数两个指定接口的真实请求头取 Cookie，无需手动筛选请求。
+
+支持复制 Cookie，或登录连接自己的 dysync 服务、选择已有账号后「校验并更新」。服务地址手动填写，支持省略 http://，无需安装本地组件。直接使用现有 FastResetCookie 接口完成校验和更新，无需修改后台。压缩包直接存放在 wwwroot，随发布产物进入镜像。
 
 ## 2. Docker 路径映射与扩展存储
 
@@ -287,13 +300,38 @@ AList 和 OpenList 的历史 WebDAV 兼容实测默认跳过；需要验证旧�
 
 以下 Compose 示例使用 `latest` 标签。
 
+### latest 镜像更新检查
+
+版本弹窗支持可选的「一键更新」：检测到更新且配置了更新服务后显示按钮，点击后由独立 Watchtower 服务拉取当前镜像并重建 dysync 容器，保留原有挂载和配置。更新期间会短暂断开连接，稍后刷新页面查看版本。飞牛本地安装仍通过应用中心更新。
+
+使用仓库的 `docker-compose.yml`，把 `DYSYNC_UPDATER_TOKEN` 和 `WATCHTOWER_HTTP_API_TOKEN` 的示例值都替换成同一段至少 32 位的随机字母和数字。直接写在 Compose 中，无需创建 `.env` 文件，也无需在 NAS 终端生成密钥。然后在 NAS 的 Docker 项目界面保存并重新部署，更新服务会默认启动；使用命令行时运行：
+
+```sh
+docker compose up -d
+```
+
+已有部署需先更新 Compose 配置并重建一次容器，之后才能使用页面更新。可选更新容器挂载 Docker socket，仅管理带有 dysync scope 和 enable 标签的容器，不对主机发布接口端口。未设置密钥时页面不显示更新按钮。默认只在点击按钮时更新，不定时自动安装，不更新扫码浏览器。扫码浏览器通过 Compose 内网独立连接，避免应用重建后丢失共享网络。自定义部署需配置 `DYSYNC_UPDATER_URL`、`DYSYNC_UPDATER_TOKEN`，并确保更新服务只管理当前应用。
+
+更新接口按 [Watchtower HTTP API](https://containrrr.dev/watchtower/http-api-mode/) 调用。若请求中断或更新失败，请检查 `docker compose logs dysync-updater`；不要把请求提交成功当作安装完成。
+
+一键更新入口还会检查更新服务是否实际可用：未启动容器、连接失败或密钥不匹配时自动隐藏，版本查看仍可使用。每次打开版本弹窗会重新检测。更新服务需保留 `--http-api-metrics` 参数，应用通过只读指标接口检查连接，不会在检测时触发更新。
+
+`latest` 按镜像构建时间判断更新，不与数字版本直接比较。项目的 `build-all.ps1` 会自动传入 `BUILD_TIME`；其他构建流程也需要传入 UTC 时间，例如：
+
+```powershell
+$imageBuildTime = [DateTimeOffset]::UtcNow.ToString('o')
+docker build --build-arg "BUILD_TIME=$imageBuildTime" -t dysync:latest .
+```
+
+时间会保存在镜像环境变量 `DYSYNC_BUILD_TIME` 和标签 `net.dysync.build-time` 中。应用读取当前构建时间，并通过 jzc.api 的 `/api/docker/dysync/v2` 查询所选来源、同一架构的 `latest` 镜像时间；仅远端较新才提示更新。旧镜像缺少当前构建时间时显示“无法判断”，不会把容器启动时间或文件修改时间当作镜像时间。调整后需重新构建并发布镜像。
+更新检查统一以腾讯云为准，Docker Hub 部署也查询腾讯云同架构、同标签的镜像。两边发版需同步推送相同构建内容和时间标识。无需配置镜像来源，旧的 DYSYNC_IMAGE_SOURCE 设置不再影响更新检查。新版客户端上线前应先更新 jzc.api，旧版字符串列表接口继续保留。
 ### Docker Compose 运行（推荐）
 
-项目根目录已提供完整的 `docker-compose.yml`，包含应用和扫码浏览器服务。部署前请按实际环境修改 NAS 卷路径、数据库连接信息；ARM64 设备请切换到 ARM 镜像。确认配置后，在项目根目录执行：
+项目根目录已提供完整的 `docker-compose.yml`，默认包含应用和一键更新服务，扫码浏览器默认关闭。部署前请按实际环境修改 NAS 卷路径、数据库连接信息和两处更新密钥；ARM64 设备请切换到 ARM 镜像。需要扫码时，同时取消 `QrBrowserUrl` 和 `dysync-chrome` 服务的注释。`watchtower.enable=true` 表示允许更新主程序，更新服务自身设置 `false`，不参与更新。可在 NAS 界面直接部署，也可使用命令行：
 
 <span style="color: red; font-weight: bold;">需要注意：unraid玩家可能需要增加 user配置 --user 1000:100</span>
 
-```bash
+```yaml
 services:
   dysync:
     image: ccr.ccs.tencentyun.com/jianzhichu/dysync:latest
@@ -304,10 +342,14 @@ services:
     ports:
       - "10101:10101"
     environment:
-      # 扫码登录用的 Chromium 调试地址；浏览器服务与本服务共享网络命名空间。
-      - QrBrowserUrl=http://127.0.0.1:9222
+      # 通过 Compose 内网连接扫码浏览器，应用更新后仍可重新连接。
+      # - QrBrowserUrl=http://dysync-chrome:9222
       - COMPlus_GCServer=0
       - COMPlus_GCConserveMemory=1
+      # 一键更新：将这里和下方 WATCHTOWER_HTTP_API_TOKEN 改为相同的随机字符串。
+      # 建议至少 32 位字母和数字，无需创建 .env 文件。
+      - DYSYNC_UPDATER_URL=http://dysync-updater:8080
+      - DYSYNC_UPDATER_TOKEN=ChangeMeToYourOwnRandomToken32Chars
       # 按实际数据库设置修改以下连接信息。
       - DB_TYPE=MySql
       - DB_HOST=192.168.2.11
@@ -328,7 +370,10 @@ services:
       - /vol2/1000/media/dysync/dy2/collect:/app/collect2
       - /vol2/1000/media/dysync/dy2/fav:/app/favorite2
       - /vol2/1000/media/dysync/dy2/up:/app/uper2
-    network_mode: bridge
+    labels:
+      # 允许更新主程序，只由 scope=dysync 的更新服务管理。
+      - "com.centurylinklabs.watchtower.enable=true"
+      - "com.centurylinklabs.watchtower.scope=dysync"
     dns:
       - 223.5.5.5
       - 114.114.114.114
@@ -336,20 +381,42 @@ services:
     # devices:
     #   - /dev/dri:/dev/dri
 
-  dysync-chrome:
-    image: chromedp/headless-shell:latest
-    container_name: dysync-chrome
+  dysync-updater:
+    image: containrrr/watchtower:1.7.1
     restart: unless-stopped
-    depends_on:
-      - dysync
-    # 只在 dysync 的容器网络内开放调试端口，不要映射到 NAS 主机。
-    network_mode: "service:dysync"
-    # 如需验证码画面显示中文，可挂载包含 .ttf/.otf/.ttc 的字体目录。
-    # volumes:
-    #   - /vol2/1000/media/dysync/fonts:/usr/share/fonts/truetype/dysync:ro
+    # 只在网页点击一键更新时执行，不定时自动安装。
+    command: --http-api-update --http-api-metrics --label-enable --scope dysync
+    environment:
+      - WATCHTOWER_HTTP_API_TOKEN=ChangeMeToYourOwnRandomToken32Chars
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    labels:
+      # 更新服务不更新自身。
+      - "com.centurylinklabs.watchtower.enable=false"
 
+  # 可选扫码登录：同时取消上方 QrBrowserUrl 和以下服务的注释。
+  # dysync-chrome:
+  #   image: chromedp/headless-shell:latest
+  #   container_name: dysync-chrome
+  #   restart: unless-stopped
+  #   depends_on:
+  #     - dysync
+  #   # 只在 Compose 内网开放调试端口，不要映射到 NAS 主机。
+  #   # 如需验证码画面显示中文，可挂载包含 .ttf/.otf/.ttc 的字体目录。
+  #   # volumes:
+  #   #   - /vol2/1000/media/dysync/fonts:/usr/share/fonts/truetype/dysync:ro
 ```
 
+
+### Compose 部署迁移数据库
+
+不要先把 Compose 改成新库连接，这只会直接切换连接，不会复制旧数据。
+
+1. 保持当前旧库连接，在“数据库迁移”页面点击“准备迁移”。系统会将当前连接保存到持久化的 `db/database.json`，当前运行的连接不变。
+2. 保留原 `/app/db` 挂载。在 NAS 的 Compose 项目界面删除全部数据库变量：`DB_TYPE`、`DB_CONNECTION_STRING`、`DB_HOST`、`DB_PORT`、`DB_NAME`、`DB_USER`、`DB_PASSWORD`，然后保存并重新部署。
+3. 重建后应用从保存的配置继续连接旧库。在页面点击“迁移数据库”，填写目标连接。系统暂停同步、复制业务数据，成功后保存新连接并重启；原库保留，目标业务表必须为空。
+
+迁移完成后可以继续由页面管理数据库，无需再添加数据库环境变量。若重新添加这些变量，它们会优先覆盖页面保存的连接。配置文件中包含连接凭据，请保留在原持久化目录中。
 
 ## 🚀 5. 软件截图
 
@@ -407,7 +474,7 @@ services:
 
 13. ✅ 增加永久删除功能，删除后，以后不会再同步该视频
 
-14. ✅ 增加配置项及关注列表（手动添加部分）导出导入功能
+14. ✅ 配置导出导入支持系统配置、全部账号、关注列表及收藏夹/合集/短剧设置（包括自动导出音频）。新版备份包含格式版本与导出时间，兼容旧备份；导入按账号和分类合并，保留未提供的新字段及已有同步进度，不删除备份外的账号。写入失败整批回滚，成功后刷新调度。正在同步时需等本轮任务结束再导入。此功能不包含视频文件、视频数据库记录、音频任务、数据库连接或 Compose 环境变量；新记录不恢复同步断点。备份包含账号 Cookie。
 
 15. ✅ 支持移动端
 
@@ -416,6 +483,8 @@ services:
 17. ✅ 完成飞牛fpk打包:https://github.com/jianzhichu/FnDepot
 
 18. ✅ 合集、短剧、自定义收藏夹下载。
+
+    在抖音授权页的自定义收藏夹配置中，勾选“自动导出音频”并保存后，该收藏夹同步下载的视频会自动加入音频导出任务，默认导出为 M4A，保留原视频。此选项默认关闭，与收藏夹名称无关。任务可在“音频导出”页面查看；已有排队中、处理中或成功的导出记录时不会重复创建。音频沿用原视频文件名及正常音频导出目录设置。
 
 19. ✅ 增加一个工具dy.cookie.exe在源码根目录，可以快速重置失效cookie,操作说明（一步一步操作即可）。
 

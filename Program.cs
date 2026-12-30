@@ -185,6 +185,12 @@ namespace dy.net
             // 约定扫描会跳过已经注册的具体服务类型。
             services.AddScoped<DatabaseMigrationService>();
             services.AddSingleton<ApplicationRestartService>();
+            services.AddSingleton<ImageUpdateService>();
+            services.AddSingleton<ContainerUpdateService>();
+            services.AddScoped<ConfigurationBackupService>();
+            services.AddScoped<AuthorSuggestionService>();
+            services.AddSingleton<AudioExportWorker>();
+            services.AddHostedService(provider => provider.GetRequiredService<AudioExportWorker>());
             services.AddSingleton<DatabaseMigrationJobService>();
             services.AddHostedService(provider =>
                 provider.GetRequiredService<DatabaseMigrationJobService>());

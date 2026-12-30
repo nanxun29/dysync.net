@@ -1,5 +1,5 @@
 <template>
-  <div class="log-page">
+  <div ref="pageElement" class="log-page" :style="availableHeight !== undefined ? { height: `${availableHeight}px` } : undefined">
     <a-form layout="inline" class="log-toolbar" style="margin-top:5px;margin-bottom:5px;align-items: center;">
       <!-- 日期控制 -->
       <a-form-item class="toolbar-item">
@@ -53,6 +53,9 @@ import { useApiStore } from '@/store';
 import dayjs, { Dayjs } from 'dayjs';
 import { LeftOutlined, RightOutlined } from '@ant-design/icons-vue';
 import { message } from 'ant-design-vue';
+import { useAvailablePageHeight } from '@/utils/useAvailablePageHeight';
+
+const { pageElement, availableHeight } = useAvailablePageHeight();
 
 dayjs.locale('zh-cn');
 
@@ -145,7 +148,10 @@ onMounted(() => {
 <style lang="less" scoped>
 .log-page {
   width: 100%;
-  min-height: calc(100vh - 112px);
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   padding: 14px;
   box-sizing: border-box;
   background: radial-gradient(circle at 100% 0, rgba(124, 58, 237, 0.06), transparent 30%),
@@ -154,6 +160,7 @@ onMounted(() => {
 
 /* 工具栏 */
 .log-toolbar {
+  flex: 0 0 auto;
   width: 100%;
   min-height: 58px;
   margin: 0 0 12px !important;
@@ -319,6 +326,9 @@ onMounted(() => {
 
 /* 日志主体 */
 .container {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
   width: 100%;
   margin: 0;
   padding: 0;
@@ -335,6 +345,9 @@ onMounted(() => {
 // pre样式：自适应高度，内容过多时内部滚动
 
 :deep(.log-card.ant-card) {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
   overflow: hidden;
   border: 1px solid #e4e9ef !important;
   border-radius: 14px !important;
@@ -344,13 +357,17 @@ onMounted(() => {
 
 :deep(.log-card .ant-card-body) {
   width: 100%;
-  height: auto;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
   padding: 0 !important;
   overflow: hidden;
   box-sizing: border-box;
 }
 
 .log-card-header {
+  flex: 0 0 auto;
   min-height: 48px;
   padding: 0 14px;
   display: flex;
@@ -398,8 +415,8 @@ onMounted(() => {
 .card-width-pre {
   width: 100% !important;
   min-width: 100%;
-  min-height: 300px;
-  max-height: calc(100vh - 260px);
+  min-height: 0;
+  flex: 1 1 0;
   margin: 0 !important;
   padding: 16px 18px;
   box-sizing: border-box;
@@ -447,85 +464,85 @@ onMounted(() => {
 }
 
 /* 暗色主题 */
-:global(html.dark-mode) .log-page {
+html.dark-mode .log-page {
   background: radial-gradient(circle at 100% 0, rgba(124, 58, 237, 0.12), transparent 30%), #141426;
 }
 
-:global(html.dark-mode) .log-toolbar {
+html.dark-mode .log-toolbar {
   border-color: #303247;
   background: rgba(27, 27, 49, 0.94);
   box-shadow: none;
 }
 
-:global(html.dark-mode) .date-control-group {
+html.dark-mode .date-control-group {
   border-color: #34364c;
   background: #202037;
 }
 
-:global(html.dark-mode) .date-btn {
+html.dark-mode .date-btn {
   color: #aeb1bd !important;
 }
 
-:global(html.dark-mode) .date-btn:not(:disabled):hover {
+html.dark-mode .date-btn:not(:disabled):hover {
   color: #c7a6ff !important;
   background: rgba(169, 112, 255, 0.12) !important;
 }
 
-:global(html.dark-mode) .date-btn:disabled {
+html.dark-mode .date-btn:disabled {
   color: #5f6172 !important;
 }
 
-:global(html.dark-mode) .current-date-text {
+html.dark-mode .current-date-text {
   color: #eceef3;
 }
 
-:global(html.dark-mode) :deep(.log-type-radio-group .ant-radio-button-wrapper) {
+html.dark-mode .log-page :deep(.log-type-radio-group .ant-radio-button-wrapper) {
   color: #bfc1cd;
   border-color: #34364c;
   background: #202037;
 }
 
-:global(html.dark-mode) .copy-btn {
+html.dark-mode .copy-btn {
   color: #c7a6ff !important;
   background: rgba(169, 112, 255, 0.13) !important;
 }
 
-:global(html.dark-mode) .copy-btn:hover {
+html.dark-mode .copy-btn:hover {
   color: #ffffff !important;
   background: #7c3aed !important;
 }
 
-:global(html.dark-mode) :deep(.log-card.ant-card) {
+html.dark-mode .log-page :deep(.log-card.ant-card) {
   border-color: #303247 !important;
   background: #1b1b31 !important;
   box-shadow: none;
 }
 
-:global(html.dark-mode) .log-card-header {
+html.dark-mode .log-card-header {
   border-bottom-color: #303247;
   background: #202037;
 }
 
-:global(html.dark-mode) .log-card-title {
+html.dark-mode .log-card-title {
   color: #e6e7ed;
 }
 
-:global(html.dark-mode) .log-date-badge {
+html.dark-mode .log-date-badge {
   color: #a7a9b5;
   background: #2a2b43;
 }
 
-:global(html.dark-mode) .card-width-pre {
+html.dark-mode .card-width-pre {
   color: #cfd1da;
   background: linear-gradient(180deg, #1b1b31 0%, #18182c 100%);
 }
 
-:global(html.dark-mode) .log-error .card-width-pre {
+html.dark-mode .log-error .card-width-pre {
   color: #ff8a8f !important;
   background: linear-gradient(180deg, #211b2d 0%, #1c1929 100%);
 }
 
-:global(html.dark-mode) .card-width-pre::-webkit-scrollbar-thumb {
+html.dark-mode .card-width-pre::-webkit-scrollbar-thumb {
   background: rgba(210, 212, 225, 0.25);
   background-clip: padding-box;
 }
@@ -560,8 +577,7 @@ onMounted(() => {
   }
 
   .card-width-pre {
-    min-height: 260px;
-    max-height: calc(100vh - 280px);
+    min-height: 0;
     padding: 13px;
     font-size: 11px;
   }

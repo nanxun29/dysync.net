@@ -53,12 +53,13 @@
 
 
 	<ItemGroup>
-		<Compile Include="**/*.cs" Exclude="app\**;db\**;expand\**;logs\**;tests\**;obj\**;bin\**" />
-		<Content Include="**/*.json;**/*.xml;**/*.config" Exclude="app\**;db\**;expand\**;logs\**;tests\**;obj\**;bin\**" />
+		<Compile Include="**/*.cs" Exclude="app\**;db\**;expand\**;logs\**;obj\**;bin\**;tests\**;.work\**" />
+		<Content Include="**/*.json;**/*.xml;**/*.config" Exclude="app\**;db\**;expand\**;logs\**;obj\**;bin\**;tests\**;.work\**" />
 	</ItemGroup>
 
 
   <ItemGroup>
+    <Content Include="wwwroot\douyin-cookie.zip" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="Always" />
     <Content Remove="wwwroot\index.html" />
 	  
   </ItemGroup>

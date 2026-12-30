@@ -12,6 +12,10 @@ namespace dy.net.model.entity
         public string Id { get; set; }
 
         public int SchemaVersion { get; set; }
+        // 旧表新增字段必须允许 NULL，避免 PostgreSQL 对已有行的 NOT NULL 校验阻止启动。
+        // NULL 与 0 均表示等待设置页手动重建。
+        [SugarColumn(IsNullable = true)]
+        public int? CategorySizeVersion { get; set; }
         public long VideoCount { get; set; }
         public long AuthorCount { get; set; }
         public long CategoryCount { get; set; }
@@ -36,6 +40,7 @@ namespace dy.net.model.entity
     /// 按一级分类维护的视频数量。
     /// </summary>
     [SugarTable(TableName = "dy_video_category_statistic")]
+    [SqlSugar.SugarIndex("idx_dy_category_stat_count", nameof(VideoCount), SqlSugar.OrderByType.Desc, nameof(Name), SqlSugar.OrderByType.Asc)]
     public class DouyinVideoCategoryStatistic
     {
         // 固定长度哈希键，避免 MySQL utf8mb4 复合字节导致主键索引超长。
@@ -46,12 +51,16 @@ namespace dy.net.model.entity
         public string Name { get; set; }
 
         public long VideoCount { get; set; }
+        // 历史记录在手动重建前允许为空，查询和增量计算按 0 处理。
+        [SugarColumn(IsNullable = true)]
+        public long? TotalFileSize { get; set; }
     }
 
     /// <summary>
     /// 按作者 ID 维护的视频数量，供作者统计分页和作者去重计数使用。
     /// </summary>
     [SugarTable(TableName = "dy_video_author_statistic")]
+    [SqlSugar.SugarIndex("idx_dy_author_stat_count", nameof(VideoCount), SqlSugar.OrderByType.Desc, nameof(Name), SqlSugar.OrderByType.Asc)]
     public class DouyinVideoAuthorStatistic
     {
         // 固定长度哈希键，兼容 SQLite/MySQL/PostgreSQL 的主键索引限制。

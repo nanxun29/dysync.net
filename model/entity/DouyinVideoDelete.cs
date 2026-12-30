@@ -7,6 +7,7 @@ namespace dy.net.model.entity
     /// 永久删除的视频记录-不再下载
     /// </summary>
     [SugarTable(TableName = "dy_delete_video")]
+    [SqlSugar.SugarIndex("idx_dy_delete_video_id", nameof(ViedoId), SqlSugar.OrderByType.Asc)]
     public class DouyinVideoDelete
     {
         /// <summary>

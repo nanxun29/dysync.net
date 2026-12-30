@@ -72,6 +72,9 @@ namespace dy.net.service
         private Task ApplyStatisticChangesAsync(IEnumerable<DouyinVideo> before, IEnumerable<DouyinVideo> after) =>
             videoStatisticsService?.ApplyChangesAsync(before, after) ?? Task.CompletedTask;
 
+        public Task<int> QueueAutomaticAudioExportsAsync(DouyinCollectCate category, IEnumerable<string> awemeIds)
+            => AudioExportQueue.EnqueueAutomaticAsync(sqlSugarClient, category, awemeIds);
+
         public async Task<bool> DeleteById(string Id)
         {
             return await WithVideoMutationLockAsync(async () =>
@@ -98,6 +101,7 @@ namespace dy.net.service
             return await WithVideoMutationLockAsync(async () =>
             {
                 // 1. 提取所有AwemeId（无需去重，用户保证无重复）
+                videos = videos.GroupBy(v => v.AwemeId).Select(g => g.Last()).ToList();
                 var allAwemeIds = videos.Select(v => v.AwemeId).ToList();
 
             // 2. 查询数据库中已存在的视频记录（用于后续更新）
@@ -148,15 +152,19 @@ namespace dy.net.service
                            existingVideo.ViedoType = updateData.ViedoType;
                            existingVideo.StorageType = updateData.StorageType;
                            existingVideo.FileSize = updateData.FileSize;
+                           existingVideo.SavedFiles = updateData.SavedFiles;
+                           existingVideo.FileSizeStatus = updateData.FileSizeStatus;
                            existingVideo.FileHash = updateData.FileHash;
                            existingVideo.Resolution = updateData.Resolution;
                            existingVideo.DynamicVideos = updateData.DynamicVideos;
                            existingVideo.OnlyImgOrOnlyMp3 = updateData.OnlyImgOrOnlyMp3;
                            existingVideo.IsMergeVideo = updateData.IsMergeVideo;
+                           existingVideo.VideoTitle = updateData.VideoTitle;
                            existingVideo.VideoUrl = updateData.VideoUrl;
                            existingVideo.AuthorAvatar = updateData.AuthorAvatar;
                            existingVideo.CateId = updateData.CateId;
                            existingVideo.CateXId = updateData.CateXId;
+                           existingVideo.CookieId = updateData.CookieId;
                            existingVideo.SyncTime = updateData.SyncTime;
                        }
                    }
@@ -361,13 +369,16 @@ namespace dy.net.service
             return await videoStatisticsService.GetStaticsAsync();
         }
 
-        public async Task<(List<VideoStaticsItemDto> list, int totalCount)> GetAuthorStaticsPagedAsync(
+        public async Task<(List<VideoStaticsItemDto> list, int totalCount, long maxCount)> GetAuthorStaticsPagedAsync(
             int pageIndex,
-            int pageSize)
+            int pageSize,
+            bool descending = true)
         {
             pageIndex = Math.Max(1, pageIndex);
             pageSize = Math.Clamp(pageSize, 10, 100);
-            return await videoStatisticsService.GetAuthorsPagedAsync(pageIndex, pageSize);
+            var (list, totalCount) = await videoStatisticsService.GetAuthorsPagedAsync(pageIndex, pageSize, descending: descending);
+            var maxCount = await videoStatisticsService.GetMaximumAuthorCountAsync();
+            return (list, totalCount, maxCount);
         }
 
         public async Task<(List<VideoStaticsItemDto> list, int totalCount)> SearchAuthorOptionsAsync(
@@ -663,7 +674,7 @@ namespace dy.net.service
             {
                 var videosById = videos.ToDictionary(x => x.Id);
                 var groups = reDownList.GroupBy(x => videosById[x.VideoRecordId].StorageType).ToList();
-                var transaction = await sqlSugarClient.Ado.UseTranAsync(async () =>
+                var transaction = await WithVideoMutationLockAsync(() => sqlSugarClient.Ado.UseTranAsync(async () =>
                 {
                     foreach (var group in groups)
                     {
@@ -677,21 +688,38 @@ namespace dy.net.service
                         var title = groups.Count == 1
                             ? $"重新替换作品（{jobs.Count} 条）"
                             : $"重新替换作品 · {storageLabel}（{jobs.Count} 条）";
-                        var task = await _videoTasks.CreateTaskAsync(VideoTaskType.Redownload,
-                            VideoTaskTrigger.UserAction, title, storageType: group.Key);
-                        foreach (var job in jobs)
+                        if (_videoTasks != null)
                         {
-                            var video = videosById[job.VideoRecordId];
-                            var item = await _videoTasks.AddItemAsync(task.Id, video.AwemeId, video.CookieId, null,
-                                video.ViedoType, video.VideoTitle, video.Author, video.VideoSavePath,
-                                new[] { video.VideoUrl }, video, video.FileSize);
-                            job.TaskId = task.Id;
-                            job.TaskItemId = item.Id;
+                            var task = await _videoTasks.CreateTaskAsync(VideoTaskType.Redownload,
+                                VideoTaskTrigger.UserAction, title, storageType: group.Key);
+                            foreach (var job in jobs)
+                            {
+                                var video = videosById[job.VideoRecordId];
+                                var item = await _videoTasks.AddItemAsync(task.Id, video.AwemeId, video.CookieId, null,
+                                    video.ViedoType, video.VideoTitle, video.Author, video.VideoSavePath,
+                                    new[] { video.VideoUrl }, video, video.FileSize);
+                                job.TaskId = task.Id;
+                                job.TaskItemId = item.Id;
+                            }
                         }
                         if (await sqlSugarClient.Insertable(jobs).ExecuteCommandAsync() != jobs.Count)
                             throw new InvalidOperationException($"{storageLabel}重新下载队列写入不完整。");
                     }
-                });
+                    if (!forever)
+                    {
+                        var categoryIds = videos.Select(x => x.CateId).Where(x => !string.IsNullOrWhiteSpace(x)).Distinct().ToList();
+                        var accountIds = videos.Where(x => x.ViedoType is VideoTypeEnum.dy_collects or VideoTypeEnum.dy_custom_collect)
+                            .Select(x => x.CookieId).Where(x => !string.IsNullOrWhiteSpace(x)).Distinct().ToList();
+                        if (accountIds.Count > 0)
+                        {
+                            var customIds = await sqlSugarClient.Queryable<DouyinCollectCate>()
+                                .Where(x => accountIds.Contains(x.CookieId) && x.CateType == VideoTypeEnum.dy_custom_collect && x.Sync)
+                                .Select(x => x.Id).ToListAsync();
+                            categoryIds.AddRange(customIds);
+                        }
+                        await new DouyinCollectCateRepository(sqlSugarClient).RestartSyncScanAsync(categoryIds.Distinct().ToList());
+                    }
+                }));
                 if (!transaction.IsSuccess)
                     throw new InvalidOperationException("创建重新下载任务失败：" + transaction.ErrorMessage,
                         transaction.ErrorException);
@@ -752,8 +780,12 @@ namespace dy.net.service
         public async Task<List<VideoChartItemDto>> GetChartData(int day = 7)
         {
 
-            var date = DateTime.Now.AddDays(-day);
-            var list = await _dyCollectVideoRepository.GetListAsync(x => x.SyncTime > date);
+            var end = DateTime.Today.AddDays(1);
+            var start = end.AddDays(-day);
+            var list = await sqlSugarClient.Queryable<DouyinVideo>()
+                .Where(x => x.SyncTime >= start && x.SyncTime < end)
+                .Select(x => new { x.SyncTime, x.ViedoType, x.FileHash })
+                .ToListAsync();
 
             var resultData = list.GroupBy(x => x.SyncTime.ToString("yyyyMMdd")).Select(g => new VideoChartItemDto
             {
@@ -767,6 +799,38 @@ namespace dy.net.service
             }).OrderBy(x=>x.Date)
               .ToList();
             return resultData;
+        }
+
+        public Task<bool> IsStatisticsReadyAsync() => videoStatisticsService.IsCategorySizeReadyAsync();
+
+        public Task<bool> RebuildStatisticsAsync() => WithVideoMutationLockAsync(async () =>
+        {
+            await videoStatisticsService.RebuildAsync();
+            return true;
+        });
+
+        public async Task<object> GetTagBubbles(int days = 0)
+        {
+            if (days != 0 && days != 7 && days != 30)
+                throw new ArgumentOutOfRangeException(nameof(days));
+            if (days == 0)
+                return await videoStatisticsService.GetAllTagBubblesAsync();
+            var end = DateTime.Today.AddDays(1);
+            var start = end.AddDays(-days);
+            var rows = await sqlSugarClient.Queryable<DouyinVideo>()
+                .Where(v => v.SyncTime >= start && v.SyncTime < end && v.Tag1 != null && v.Tag1 != "")
+                .GroupBy(v => v.Tag1)
+                .Select(v => new
+                {
+                    v.Tag1,
+                    Count = SqlFunc.AggregateCount(v.Id),
+                    Bytes = SqlFunc.AggregateSum(v.FileSize)
+                }).ToListAsync();
+
+            return rows.Where(v => !string.IsNullOrWhiteSpace(v.Tag1))
+                .GroupBy(v => v.Tag1.Trim())
+                .Select(g => new { name = g.Key, count = g.Sum(v => v.Count), bytes = g.Sum(v => v.Bytes) })
+                .OrderByDescending(t => t.bytes).ThenBy(t => t.name).ToList();
         }
 
         /// <summary>
@@ -913,151 +977,60 @@ namespace dy.net.service
         /// <returns></returns>
         public async Task<bool> HandOldFolderVideos()
         {
-            // 1. 查询目标数据
             var list = await _dyCollectVideoRepository.GetListAsync(x => x.ViedoType == VideoTypeEnum.dy_favorite || x.ViedoType == VideoTypeEnum.dy_collects);
-            // 缓存已处理的「Tag1+下一级文件夹」组合（避免重复移动）
-            var processedFolderPairs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-            foreach (var item in list)
+            var moves = new Dictionary<string, string>(WorkFileInventory.PathComparer);
+            try
             {
-                // 跳过空值（Tag1/Author为空）
-                if (string.IsNullOrEmpty(item.Tag1) || string.IsNullOrEmpty(item.Author))
+                foreach (var video in list)
                 {
-                    Log.Information($"跳过：Tag1/Author为空，ItemId={item.Id}");
-                    continue;
+                    if (string.IsNullOrWhiteSpace(video.VideoSavePath) || string.IsNullOrWhiteSpace(video.Tag1) || string.IsNullOrWhiteSpace(video.Author)) continue;
+                    var oldPath = UserPathGuard.ValidateFile(video.VideoSavePath, "Video path", false);
+                    var source = Path.GetDirectoryName(oldPath);
+                    if (moves.ContainsKey(source)) continue;
+                    var category = Directory.GetParent(source);
+                    if (category == null || category.Name != video.Tag1 || !Directory.Exists(source)) continue;
+                    var author = DouyinFileNameHelper.SanitizeLinuxFileName(video.Author, "", true);
+                    if (string.IsNullOrWhiteSpace(author)) continue;
+                    var target = UserPathGuard.ValidateDirectory(Path.Combine(category.Parent.FullName, author, Path.GetFileName(source)), "Target directory", false);
+                    if (WorkFileInventory.PathComparer.Equals(source, target) || Directory.Exists(target)) continue;
+                    Directory.CreateDirectory(Path.GetDirectoryName(target));
+                    Directory.Move(source, target);
+                    moves.Add(source, target);
                 }
-
-                try
+                // A moved directory may be referenced by several records: update every one of them.
+                foreach (var video in list)
                 {
-                    // 2. 标准化路径 + 拆分路径层级（核心：精准定位Tag1和其下一级文件夹）
-                    string oldVideoPath = item.VideoSavePath;
-                    // 统一分隔符为/，方便拆分层级
-                    string standardPath = oldVideoPath.Replace('\\', '/').Trim('/');
-                    string[] pathSegments = standardPath.Split('/'); // 拆分结果：["app","collect","校园教育","期末复习xxx","文件.mp4"]
-
-                    // 2.1 找到Tag1在路径中的索引（比如"校园教育"的索引是2）
-                    int tag1Index = Array.IndexOf(pathSegments, item.Tag1);
-                    if (tag1Index == -1 || tag1Index + 1 >= pathSegments.Length - 1)
+                    string Map(string path)
                     {
-                        Log.Information($"跳过：无Tag1下一级文件夹，Path={oldVideoPath}，Tag1={item.Tag1}");
-                        continue;
+                        if (string.IsNullOrWhiteSpace(path)) return path;
+                        var full = Path.GetFullPath(path);
+                        foreach (var move in moves)
+                            if (UserPathGuard.IsUnder(full, move.Key))
+                                return Path.Combine(move.Value, Path.GetRelativePath(move.Key, full));
+                        return path;
                     }
-
-                    // 2.2 解析核心路径（关键！）
-                    string tag1FolderRelative = string.Join("/", pathSegments.Take(tag1Index + 1)); // Tag1根目录（相对）：app/collect/校园教育
-                                                                                                    // Tag1根目录完整路径（如 D:/app/collect/校园教育 或 /app/collect/校园教育）
-                    string tag1RootFolderFull = Path.GetFullPath(
-                        Path.Combine(Path.GetPathRoot(oldVideoPath) ?? "",
-                        tag1FolderRelative.Replace('/', Path.DirectorySeparatorChar))
-                    );
-                    string tag1NextLevelFolderName = pathSegments[tag1Index + 1]; // Tag1下一级文件夹名：期末复习xxx
-                                                                                  // Tag1下一级文件夹完整路径：app/collect/校园教育/期末复习xxx
-                    string tag1NextLevelFolderFull = Path.GetFullPath(
-                        Path.Combine(tag1RootFolderFull, tag1NextLevelFolderName)
-                    );
-
-                    // 2.3 拼接新路径（替换Tag1为Author，保留下一级文件夹名）
-                    // 新Author根目录完整路径：app/collect/张三
-                    string authorRootFolderFull = tag1RootFolderFull.Replace(item.Tag1, item.Author);
-                    // 新的下一级文件夹完整路径：app/collect/张三/期末复习xxx
-                    string authorNextLevelFolderFull = Path.GetFullPath(
-                        Path.Combine(authorRootFolderFull, tag1NextLevelFolderName)
-                    );
-
-                    // 2.4 防重复处理（Tag1下一级文件夹已处理则跳过）
-                    string folderPairKey = $"{tag1NextLevelFolderFull}|{authorNextLevelFolderFull}";
-                    if (processedFolderPairs.Contains(folderPairKey))
+                    var changed = Map(video.VideoSavePath) != video.VideoSavePath;
+                    video.VideoSavePath = Map(video.VideoSavePath);
+                    video.VideoCoverSavePath = Map(video.VideoCoverSavePath);
+                    if (!string.IsNullOrWhiteSpace(video.SavedFiles))
+                        video.SavedFiles = Newtonsoft.Json.JsonConvert.SerializeObject(Newtonsoft.Json.JsonConvert.DeserializeObject<List<string>>(video.SavedFiles).Select(Map));
+                    if (!string.IsNullOrWhiteSpace(video.DynamicVideos))
                     {
-                        Log.Information($"跳过：下一级文件夹已处理，Key={folderPairKey}");
-                        continue;
+                        var clips = Newtonsoft.Json.JsonConvert.DeserializeObject<List<DouyinMergeVideoDto>>(video.DynamicVideos);
+                        foreach (var clip in clips) clip.Path = Map(clip.Path);
+                        video.DynamicVideos = Newtonsoft.Json.JsonConvert.SerializeObject(clips);
                     }
-
-                    // 3. 核心判断：检查Tag1的下一级文件夹是否有文件（而非Tag1根目录）
-                    if (!Directory.Exists(tag1NextLevelFolderFull))
-                    {
-                        Log.Warning($"跳过：Tag1下一级文件夹不存在，Path={tag1NextLevelFolderFull}");
-                        continue;
-                    }
-                    string[] nextLevelFiles = Directory.GetFiles(tag1NextLevelFolderFull); // 非递归，只查该文件夹下的文件
-                    if (nextLevelFiles.Length == 0)
-                    {
-                        Log.Information($"跳过：Tag1下一级文件夹无文件，Path={tag1NextLevelFolderFull}");
-                        processedFolderPairs.Add(folderPairKey);
-                        continue;
-                    }
-
-                    // 4. 移动Tag1的下一级文件夹（保留文件夹名，整体移动到Author目录下）
-                    // 4.1 确保新Author目录存在
-                    Directory.CreateDirectory(authorRootFolderFull);
-
-                    // 4.2 目标文件夹已存在则跳过（如需覆盖，可删除此行+添加Directory.Delete(authorNextLevelFolderFull, true)）
-                    if (Directory.Exists(authorNextLevelFolderFull))
-                    {
-                        Log.Information($"跳过：目标下一级文件夹已存在，Path={authorNextLevelFolderFull}");
-                        processedFolderPairs.Add(folderPairKey);
-                        continue;
-                    }
-
-                    // 4.3 移动整个下一级文件夹（保留名称和内部所有文件）
-                    Directory.Move(tag1NextLevelFolderFull, authorNextLevelFolderFull);
-                    Log.Information($"移动Tag1下一级文件夹成功：{tag1NextLevelFolderFull} → {authorNextLevelFolderFull}");
-
-                    // 5. 关键新增：检查Tag1根目录是否为空，为空则删除
-                    if (Directory.Exists(tag1RootFolderFull))
-                    {
-                        // 检查Tag1根目录下是否还有任何文件/文件夹
-                        bool isTag1RootEmpty = !Directory.EnumerateFileSystemEntries(tag1RootFolderFull).Any();
-                        if (isTag1RootEmpty)
-                        {
-                            Directory.Delete(tag1RootFolderFull, false); // false=仅删除空目录，避免误删
-                            Log.Information($"删除空Tag1根目录：{tag1RootFolderFull}");
-                        }
-                        else
-                        {
-                            Log.Information($"Tag1根目录非空，不删除：{tag1RootFolderFull}");
-                        }
-                    }
-
-                    // 标记已处理
-                    processedFolderPairs.Add(folderPairKey);
-
-                    // 6. 更新当前Item的视频路径（替换Tag1为Author，保留后续层级）
-                    string newVideoPath = oldVideoPath.Replace(item.Tag1, item.Author);
-                    item.VideoSavePath = newVideoPath;
-                    Log.Information($"更新Item路径：{oldVideoPath} → {newVideoPath}");
+                    if (changed) WorkFileInventory.Refresh(video);
                 }
-                catch (IOException ex)
-                {
-                    Log.Error(ex, $"移动失败（IO异常），ItemId={item.Id}，Path={item.VideoSavePath}");
-                }
-                catch (UnauthorizedAccessException ex)
-                {
-                    Log.Error(ex, $"删除/移动失败（权限不足），ItemId={item.Id}，Path={item.VideoSavePath}");
-                }
-                catch (Exception ex)
-                {
-                    Log.Error(ex, $"处理失败（未知错误），ItemId={item.Id}，Path={item.VideoSavePath}");
-                }
+                if (!list.Any() || await BatchInsertOrUpdate(list)) return true;
             }
-
-            // 批量更新数据库
-            if (list.Any())
+            catch (Exception ex) { Log.Error(ex, "Old-folder migration failed"); }
+            foreach (var move in moves.Reverse())
             {
-                var updated = await BatchInsertOrUpdate(list);
-                if (updated)
-                {
-                    Log.Information($"批量更新数据库完成，共处理{list.Count}条数据");
-                }
-                else
-                {
-                    // 事务已回滚：文件已移动而数据库路径未更新，会出现库/盘不一致，
-                    // 必须让失败对调用方可见（#33）
-                    Log.Error($"批量更新数据库失败（事务回滚），共{list.Count}条待更新；常见原因：视频增量统计未初始化");
-                    return false;
-                }
+                try { if (!Directory.Exists(move.Key) && Directory.Exists(move.Value)) Directory.Move(move.Value, move.Key); }
+                catch (Exception ex) { Log.Error(ex, "Failed to restore directory {Source}", move.Key); }
             }
-
-            return true;
+            return false;
         }
 
         private static DouyinVideo CloneStatisticFields(DouyinVideo video)
@@ -1075,7 +1048,7 @@ namespace dy.net.service
             };
         }
 
-        private static async Task<T> WithVideoMutationLockAsync<T>(Func<Task<T>> action)
+        internal static async Task<T> WithVideoMutationLockAsync<T>(Func<Task<T>> action)
         {
             await VideoMutationLock.WaitAsync();
             try

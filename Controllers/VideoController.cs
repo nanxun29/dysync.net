@@ -10,6 +10,7 @@ namespace dy.net.Controllers
 {
     [Route("api/[controller]")]
     [ApiController]
+    [Authorize]
     public class VideoController : ControllerBase
     {
         private readonly DouyinVideoService douyinVideoService;
@@ -179,10 +180,19 @@ namespace dy.net.Controllers
 
         private IActionResult LocalImageOrRedirect(string localPath, string remoteUrl)
         {
-            if (localPath != null)
+            if (!string.IsNullOrWhiteSpace(localPath))
             {
-                Response.Headers["Cache-Control"] = "private, max-age=86400";
-                return PhysicalFile(Path.GetFullPath(localPath), GetImageContentType(localPath));
+                try
+                {
+                    // 数据库里的路径同样来自用户配置，返回文件前必须重新校验。
+                    var safePath = UserPathGuard.ValidateFile(localPath, "封面路径");
+                    Response.Headers["Cache-Control"] = "private, max-age=86400";
+                    return PhysicalFile(safePath, GetImageContentType(safePath));
+                }
+                catch (UserPathException)
+                {
+                    // 本地封面不可用时回退到远端地址。
+                }
             }
 
             if (Uri.TryCreate(remoteUrl, UriKind.Absolute, out var uri)
@@ -257,14 +267,16 @@ namespace dy.net.Controllers
         [HttpGet("statics/authors")]
         public async Task<IActionResult> GetAuthorStaticsAsync(
             [FromQuery] int pageIndex = 1,
-            [FromQuery] int pageSize = 30)
+            [FromQuery] int pageSize = 30,
+            [FromQuery] bool descending = true)
         {
-            var (list, totalCount) = await douyinVideoService.GetAuthorStaticsPagedAsync(
-                pageIndex, pageSize);
+            var (list, totalCount, maxCount) = await douyinVideoService.GetAuthorStaticsPagedAsync(
+                pageIndex, pageSize, descending);
             return ApiResult.Success(new
             {
                 data = list,
                 total = totalCount,
+                maxCount,
                 pageIndex = Math.Max(1, pageIndex),
                 pageSize = Math.Clamp(pageSize, 10, 100)
             });
@@ -323,21 +335,15 @@ namespace dy.net.Controllers
             if (video.StorageType.IsRemote())
                 return await PlayRemoteVideoAsync(video);
 
-            // 1. 获取完整物理路径并校验
-            string videoFullPath = video.VideoSavePath;
-            if (string.IsNullOrWhiteSpace(videoFullPath))
-            {
-                return ApiResult.Fail("视频保存路径不能为空");
-            }
-
-            // 安全校验：防止路径遍历攻击
+            // 1. 校验并获取完整物理路径
+            string videoFullPath;
             try
             {
-                videoFullPath = Path.GetFullPath(videoFullPath);
+                videoFullPath = UserPathGuard.ValidateFile(video.VideoSavePath, "视频保存路径");
             }
-            catch
+            catch (UserPathException ex)
             {
-                return ApiResult.Fail("视频路径格式非法");
+                return ApiResult.Fail(ex.Message);
             }
 
             // 2. 验证文件是否存在
@@ -361,11 +367,11 @@ namespace dy.net.Controllers
                 string contentType = GetContentType(videoFullPath);
 
                 // 4. 处理分片请求（Range）
-                if (Request.Headers.ContainsKey("Range"))
-                {
-                    return await HandleRangeRequestAsync(videoFullPath, fileSize, contentType);
-                }
-                else
+                //if (Request.Headers.ContainsKey("Range"))
+                //{
+                //    return await HandleRangeRequestAsync(videoFullPath, fileSize, contentType);
+                //}
+                //else
                 {
                     // 完整文件请求（启用分片处理，兼容前端断点续传）
                     return PhysicalFile(videoFullPath, contentType, enableRangeProcessing: true);
@@ -718,6 +724,32 @@ namespace dy.net.Controllers
         /// 获取7天视频同步趋势数据（曲线图）
         /// </summary>
         /// <returns>7天图表数据列表</returns>
+        [HttpGet("statistics/status")]
+        public async Task<IActionResult> StatisticsStatus() =>
+            ApiResult.Success(new { ready = await douyinVideoService.IsStatisticsReadyAsync() });
+
+        [HttpPost("statistics/rebuild")]
+        public async Task<IActionResult> RebuildStatistics([FromServices] Quartz.ISchedulerFactory schedulerFactory)
+        {
+            try
+            {
+                var scheduler = await schedulerFactory.GetScheduler();
+                await StatisticsRebuildScheduler.RunAsync(scheduler,
+                    async () => { await douyinVideoService.RebuildStatisticsAsync(); });
+                return ApiResult.Success(true);
+            }
+            catch (InvalidOperationException ex) { return ApiResult.Fail(ex.Message); }
+        }
+
+        [HttpGet("tag-bubbles")]
+        public async Task<IActionResult> TagBubbles([FromQuery] int days = 0)
+        {
+            if (days != 0 && days != 7 && days != 30)
+                return BadRequest("days 仅支持 0（全部）、7、30");
+            try { return ApiResult.Success(await douyinVideoService.GetTagBubbles(days)); }
+            catch (InvalidOperationException ex) { return ApiResult.Fail(ex.Message); }
+        }
+
         [HttpGet("chart/{day}")]
         public async Task<IActionResult> Chart([FromRoute] int day = 7)
         {

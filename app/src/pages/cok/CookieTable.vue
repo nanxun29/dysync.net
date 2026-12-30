@@ -400,6 +400,7 @@ interface DrawerItem {
   name: string;
   saveFolder: string;
   sync: boolean;
+  autoExportAudio?: boolean;
   coverUrl: string;
   cookieId: string;
   xId: string;
@@ -495,7 +496,10 @@ const loadDrawerData = () => {
     })
     .then((res) => {
       if (res.code === 0) {
-        const newData = res.data.data || [];
+        const newData = (res.data.data || []).map((item: DrawerItem) => ({
+          ...item,
+          autoExportAudio: item.autoExportAudio === true,
+        }));
         drawerDataList.value = [...drawerDataList.value, ...newData];
 
         drawerPagination.total = res.data.total || 0;
@@ -747,6 +751,11 @@ const saveDrawerData = () => {
           <div class="grid-item horizontal-item sync-switch">
             <label class="drawer-label">同步：</label>
             <a-switch :checked="item.sync" @change="() => toggleDrawerItemSync(item, index)" size="small" />
+          </div>
+
+          <div class="grid-item horizontal-item auto-export-audio">
+            <label class="drawer-label">自动导出音频：</label>
+            <a-checkbox v-model:checked="item.autoExportAudio" aria-label="自动导出音频" />
           </div>
         </a-card-grid>
       </a-card>

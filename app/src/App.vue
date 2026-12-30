@@ -1,10 +1,11 @@
 <template>
+  <AntConfigProvider :locale="zhCN">
   <ThemeProvider is-root v-bind="themeConfig" :apply-style="false">
     <stepin-view system-name="抖小云" :class="`${contentClass}`" :user="user" :navMode="navigation" :useTabs="useTabs" :themeList="themeList" v-model:show-setting="showSetting" v-model:theme="theme" @themeSelect="configTheme" logo-src="@/assets/logo.png" v-model:collapsed="open">
       <template #headerActions>
         <HeaderActions @showSetting="showSetting = true" />
       </template>
-      <template #pageFooter>
+      <template #footer>
         <PageFooter />
       </template>
       <template #themeEditorTab>
@@ -18,10 +19,13 @@
   <my-personal ref="personalRef" />
   <MobileTopBar v-if="showMobileNav" @profile="openPersonalSettings" />
   <MobileBottomNav v-if="showMobileNav" @profile="openPersonalSettings" />
+  </AntConfigProvider>
 </template>
 
 <script lang="ts" setup>
-import { reactive, ref, computed, onMounted, onBeforeUnmount, watch } from 'vue';
+import { reactive, ref, computed, onMounted, onUnmounted, onBeforeUnmount, watch } from 'vue';
+import { ConfigProvider as AntConfigProvider } from 'ant-design-vue';
+import zhCN from 'ant-design-vue/es/locale/zh_CN';
 import { useRoute, useRouter } from 'vue-router';
 import { useAccountStore, useMenuStore, useSettingStore, storeToRefs, useApiStore } from '@/store';
 import avatar from '@/assets/avatar.png';
@@ -29,6 +33,7 @@ import { PageFooter, HeaderActions } from '@/components/layout';
 import Setting from './components/setting';
 import { LoginModal } from '@/pages/login';
 import { MyPersonal } from '@/pages/personal';
+import { appearanceColors } from '@/theme/appearance';
 import { configTheme, themeList } from '@/theme';
 import { ThemeProvider } from 'stepin';
 import MobileBottomNav from '@/components/layout/MobileBottomNav.vue';
@@ -63,7 +68,10 @@ watch(() => route.fullPath, () => {
 // useMenuStore().getMenuList();
 
 const { navigation, useTabs, theme, contentClass } = storeToRefs(useSettingStore());
-const themeConfig = computed(() => themeList.find((item) => item.key === theme.value)?.config ?? {});
+const themeConfig = computed(() => ({
+  ...themeList.find(item => item.key === theme.value)?.config,
+  color: appearanceColors.value,
+}));
 
 const user = reactive({
   name: 'douyin',
@@ -100,7 +108,15 @@ const user = reactive({
   ],
 });
 
+function openDashboardFromLogo(event: MouseEvent) {
+  if (event.target instanceof Element && event.target.closest('.stepin-logo')) {
+    router.push('/dashboard');
+  }
+}
+
+onUnmounted(() => document.removeEventListener('click', openDashboardFromLogo));
 onMounted(() => {
+  document.addEventListener('click', openDashboardFromLogo);
   useApiStore()
     .apiUserInfo()
     .then((res) => {
@@ -117,6 +133,9 @@ onBeforeUnmount(() => {
 </script>
 
 <style lang="less">
+.stepin-logo {
+  cursor: pointer;
+}
 .stepin-view {
   ::-webkit-scrollbar {
     width: 4px;
@@ -143,7 +162,7 @@ onBeforeUnmount(() => {
     color: #722ed1 !important;
     margin-left: 0em !important;
   }
-  .ant-tabs-extra-content {
+  .stepin-tabs-view-head .ant-tabs-extra-content {
     display: none !important;
   }
 }

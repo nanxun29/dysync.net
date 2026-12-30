@@ -1,4 +1,4 @@
-﻿using dy.net.model.dto;
+using dy.net.model.dto;
 using SqlSugar;
 
 namespace dy.net.model.entity
@@ -8,6 +8,8 @@ namespace dy.net.model.entity
     /// 收藏夹-自定义收藏夹、合集、短剧
     /// </summary>
     [SugarTable(TableName = "dy_collect_cate")]
+    [SqlSugar.SugarIndex("idx_dy_cate_type_cookie", nameof(CateType), SqlSugar.OrderByType.Asc, nameof(CookieId), SqlSugar.OrderByType.Asc, nameof(Id), SqlSugar.OrderByType.Asc)]
+    [SqlSugar.SugarIndex("idx_dy_cate_cookie_type_sync", nameof(CookieId), SqlSugar.OrderByType.Asc, nameof(CateType), SqlSugar.OrderByType.Asc, nameof(Sync), SqlSugar.OrderByType.Asc)]
     public class DouyinCollectCate
     {
         /// <summary>
@@ -47,6 +49,9 @@ namespace dy.net.model.entity
         /// </summary>
         public bool Sync { get; set; }
 
+        /// <summary>下载后自动导出音频，仅自定义收藏夹生效，默认关闭。</summary>
+        public bool AutoExportAudio { get; set; }
+
         /// <summary>
         /// 收藏夹类型（5：自定义收藏夹，6：合集，7：短剧）
         /// </summary>
@@ -65,5 +70,18 @@ namespace dy.net.model.entity
         /// 总集数
         /// </summary>
         public int Total { get; set; }
+        [SugarColumn(Length = 200, IsNullable = true)]
+        public string SyncBoundaryAwemeId { get; set; }
+        [SugarColumn(Length = 1000, IsNullable = true)]
+        public string SyncHeadCursor { get; set; }
+        [SugarColumn(Length = 200, IsNullable = true)]
+        public string SyncPendingBoundaryAwemeId { get; set; }
+        [SugarColumn(Length = 1000, IsNullable = true)]
+        public string SyncHistoryCursor { get; set; }
+        public bool SyncHistoryComplete { get; set; }
+        /// <summary>本轮扫描完成后允许默认收藏补充下载，默认收藏执行后重置。</summary>
+        public bool SyncReadyForDefault { get; set; }
+        [SugarColumn(IsNullable = true)]
+        public DateTime? SyncLastScannedAt { get; set; }
     }
 }

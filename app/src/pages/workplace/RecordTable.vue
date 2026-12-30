@@ -25,8 +25,8 @@
             <a-range-picker v-model:value="value2" :ranges="ranges2" :locale="locale" @change="datePicked2" class="query-control range-picker" />
           </a-form-item>
 
-          <a-form-item label="博主" ref="author" name="author" class="form-item form-item-input">
-            <a-input v-model:value="quaryData.author" class="query-input" placeholder="请输入博主名称" @input="handleAuthorInput" />
+          <a-form-item label="博主" ref="author" name="author" class="query-field">
+            <AuthorAutocomplete v-model:value="quaryData.author" :account-id="quaryData.cookieId" class="query-control query-input" placeholder="输入博主名称" @pressEnter="handleSearch" />
           </a-form-item>
 
           <a-form-item label="标题" ref="title" name="title" class="query-field">
@@ -48,7 +48,7 @@
                 <a-radio-button value="2">收藏的</a-radio-button>
                 <a-radio-button value="3">关注的</a-radio-button>
                 <a-radio-button value="4" v-if="showImageViedo">图文视频</a-radio-button>
-                <a-radio-button value="5">收藏夹</a-radio-button>
+                <a-radio-button value="5">自定义收藏</a-radio-button>
                 <a-radio-button value="6">合集</a-radio-button>
                 <a-radio-button value="7">短剧</a-radio-button>
               </a-radio-group>
@@ -178,7 +178,6 @@
           <a-alert type="error" showIcon :message="errorMessage" description="建议尝试：1. 检查网络连接 2. 刷新页面重试 3. 联系管理员" />
         </div>
         <video ref="videoRef" class="video-element" controls preload="metadata" :autoplay="autoPlay" :muted="autoMuted" @error="handleVideoError" @loadeddata="() => isVideoLoading = false" @waiting="() => isVideoLoading = true" @canplay="() => isVideoLoading = false" :style="{ opacity: isVideoLoading || hasError ? 0 : 1, transition: 'opacity 0.3s ease' }">
-          <source :src="videoUrl" type="video/mp4" />
           您的浏览器不支持 HTML5 视频播放，请升级浏览器。
         </video>
       </div>
@@ -206,6 +205,7 @@
       </div>
     </a-modal>
 
+    <AudioExportModal v-model:visible="audioExportVisible" :video-id="audioExportVideo?.id" :title="audioExportVideo?.videoTitle" />
     <!-- 表格 - 增加复选框和操作列 -->
     <a-table class="record-table" v-if="!isMobileView" :columns="columns" :data-source="dataSource" bordered :pagination="pagination" @change="handleTableChange" :loading="loading" :row-selection="isBatchMode ? rowSelection : null" row-key="id" :sorter="true" :locale="{ emptyText: emptyDescription }">
       <template #bodyCell="{ column, record }">
@@ -219,20 +219,30 @@
           </a>
         </template>
         <template v-if="column.key === 'operation'">
-          <a-space size="small">
-            <a-button type="link" @click="handleReDownload(record)" :disabled="isSyncing || replacementSubmitting">
-              <SyncOutlined />
-              重新替换
-            </a-button>
-            <a-button type="link" @click="handleShare(record)" :disabled="!record.id">
-              <ShareAltOutlined />
-              分享
-            </a-button>
-            <a-button type="link" danger @click="handleDelete(record)" :disabled="!record.id">
-              <DeleteOutlined />
-              删除
-            </a-button>
-          </a-space>
+          <div class="operation-actions">
+            <a-tooltip title="重新替换">
+              <a-button type="text" shape="circle" class="operation-icon-btn operation-sync-btn" @click="handleReDownload(record)" :disabled="isSyncing || replacementSubmitting" aria-label="重新替换">
+                <SyncOutlined />
+              </a-button>
+            </a-tooltip>
+
+            <a-tooltip title="导出音频">
+              <a-button type="text" shape="circle" class="operation-icon-btn" @click="openAudioExport(record)" :disabled="!record.id" aria-label="导出音频">
+                <CustomerServiceOutlined />
+              </a-button>
+            </a-tooltip>
+            <a-tooltip title="分享">
+              <a-button type="text" shape="circle" class="operation-icon-btn operation-share-btn" @click="handleShare(record)" :disabled="!record.id" aria-label="分享">
+                <ShareAltOutlined />
+              </a-button>
+            </a-tooltip>
+
+            <a-tooltip title="永久删除">
+              <a-button type="text" shape="circle" danger class="operation-icon-btn operation-delete-btn" @click="handleDelete(record)" :disabled="!record.id" aria-label="永久删除">
+                <DeleteOutlined />
+              </a-button>
+            </a-tooltip>
+          </div>
         </template>
       </template>
     </a-table>
@@ -265,6 +275,7 @@
           </dl>
           <div class="mobile-record-actions">
             <a-button size="small" @click="handleReDownload(record)" :disabled="isSyncing || replacementSubmitting"><SyncOutlined />重新替换</a-button>
+            <a-button size="small" @click="openAudioExport(record)" :disabled="!record.id"><CustomerServiceOutlined />导出音频</a-button>
             <a-button size="small" @click="handleShare(record)" :disabled="!record.id || record.onlyImgOrOnlyMp3"><ShareAltOutlined />分享</a-button>
             <a-button size="small" danger @click="handleDelete(record)" :disabled="!record.id"><DeleteOutlined />删除</a-button>
           </div>
@@ -284,6 +295,8 @@
 </template>
 
 <script lang="ts" setup>
+import AudioExportModal from '@/components/audio/AudioExportModal.vue';
+import AuthorAutocomplete from '@/components/AuthorAutocomplete.vue';
 import { reactive, ref, onMounted, onBeforeUnmount, nextTick, watch, computed } from 'vue';
 import { useApiStore } from '@/store';
 import type { UnwrapRef } from 'vue';
@@ -294,6 +307,7 @@ import CryptoJS from 'crypto-js';
 import { useRoute, useRouter } from 'vue-router';
 import { useRouteParamStore } from '@/store/routeParam';
 import {
+  CustomerServiceOutlined,
   SearchOutlined,
   SyncOutlined,
   ShareAltOutlined,
@@ -302,6 +316,14 @@ import {
   DeleteOutlined,
 } from '@ant-design/icons-vue';
 
+const audioExportVisible = ref(false);
+
+const audioExportVideo = ref<DataItem>();
+function openAudioExport(record: DataItem) {
+  audioExportVideo.value = record;
+
+  audioExportVisible.value = true;
+}
 const route = useRoute();
 const router = useRouter();
 const paramStore = useRouteParamStore();
@@ -399,7 +421,7 @@ const rowSelection = computed<CustomTableRowSelection<DataItem>>(() => ({
 
 const columns = ref([
   {
-    title: 'CK名称',
+    title: '授权名称',
     key: 'dyUser',
     dataIndex: 'dyUser',
     align: 'center',
@@ -478,7 +500,7 @@ const columns = ref([
     title: '操作',
     key: 'operation',
     align: 'center',
-    width: 108,
+    width: 140,
   },
 ]);
 
@@ -690,6 +712,13 @@ const handleTitleMouseLeave = (e: Event) => {
 };
 
 // -------------------------- 核心业务方法 --------------------------
+/** 按当前条件重新查询，从第一页开始。 */
+const handleSearch = () => {
+  pagination.value.current = 1;
+  selectedRowKeys.value = [];
+  GetRecords();
+};
+
 /** 查询表格数据 */
 const GetRecords = () => {
   if (isMobileView.value) mobileFiltersOpen.value = false;
@@ -954,8 +983,10 @@ const pauseVideo = () => {
     video.removeEventListener('progress', videoProgressListener);
     videoProgressListener = null;
   }
-  // 清空src
-  video.src = '';
+  // 注意：不能设置 video.src = ''。空 src 会被浏览器解析成当前页面地址并触发 error(code=4)，
+  // 弹窗关闭动画期间就会闪出“视频格式不支持”。直接移除 src 再 load 即可释放资源。
+  video.removeAttribute('src');
+  video.load();
   // 重置状态
   isVideoLoading.value = false;
 };
@@ -963,7 +994,11 @@ const pauseVideo = () => {
 /** 视频错误处理 */
 const handleVideoError = (e: Event) => {
   const video = e.target as HTMLVideoElement;
-  const errorCode = video.error?.code;
+
+  // 弹窗已关闭，或正在释放资源（没有 src）时浏览器也会触发 error，这些不是真正的播放失败。
+  if (!isModalOpen.value || !video.getAttribute('src') || !video.error) return;
+
+  const errorCode = video.error.code;
 
   const errorMap: Record<number, string> = {
     1: '视频加载中断',
@@ -986,10 +1021,11 @@ const handleVideoError = (e: Event) => {
 
 /** 关闭视频弹窗 */
 const handleCancel = () => {
+  // 先标记关闭，后续释放资源时触发的 error 事件会被忽略
+  isModalOpen.value = false;
+  hasError.value = false;
   // 暂停视频并释放资源
   pauseVideo();
-  // 立即关闭弹窗
-  isModalOpen.value = false;
   // 延迟重置状态
   setTimeout(() => {
     currentVideoInfo.value = null;
@@ -2368,7 +2404,7 @@ html.dark-mode .operation-delete-btn:not(:disabled):hover {
   text-overflow: ellipsis;
 }
 
-/* 操作按钮总宽约 92px，108px 列宽可完整容纳三个按钮。 */
+/* 操作列容纳四个图标按钮。 */
 .record-table .operation-actions {
   width: 100%;
   max-width: 100%;

@@ -15,16 +15,6 @@ namespace dy.net.job
         }
         protected override VideoTypeEnum VideoType => VideoTypeEnum.dy_collects;
 
-        protected override async Task BeforeProcessCookies()
-        {
-            var now = DateTime.Now;
-            if (now.Hour == 1 && now.Minute < 30)
-            {
-                LogFileCleaner.CleanOldLogFiles(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "logs"), 10);
-                await Task.Delay(200);
-            }
-        }
-
 
         protected override string GetAuthorAvatarBasePath(DouyinCookie cookie)
         {
@@ -58,6 +48,16 @@ namespace dy.net.job
             if (string.IsNullOrWhiteSpace(saveFolder)&&!string.IsNullOrEmpty(authorFolder))
             {
                 base.douyinCommonService.SaveDouyinUpSavePath(item.Author.Uid, authorFolder);
+            }
+
+            try
+            {
+                // 自定义博主文件夹名只能是单级名称，不能借 ../ 跳出账号保存根目录。
+                authorFolder = UserPathGuard.ValidateFileName(authorFolder, "保存文件夹");
+            }
+            catch (UserPathException)
+            {
+                authorFolder = DouyinFileNameHelper.SanitizeLinuxFileName(item?.Author?.Nickname, item?.Author?.Uid, true);
             }
 
             // 3. 提取重复的视频文件夹名（避免重复调用方法）
