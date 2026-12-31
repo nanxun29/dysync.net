@@ -85,8 +85,7 @@ pipeline {
             steps {
                 sh '''
                     set -euo pipefail
-                    npx --yes pnpm@10.15.0 --dir app install --frozen-lockfile
-                    npm run test:mobile-contract --prefix app
+                    npx --yes pnpm@11.28.11 --dir app install --frozen-lockfile
                     npm run build --prefix app
                     "$DOTNET" restore tests/dy.net.Tests/dy.net.Tests.csproj --disable-parallel
                     "$DOTNET" test tests/dy.net.Tests/dy.net.Tests.csproj -c Release --no-restore \

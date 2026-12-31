@@ -1,4 +1,4 @@
-ARG NODE_IMAGE=node:20-bookworm-slim
+ARG NODE_IMAGE=node:22-bookworm-slim
 ARG DOTNET_SDK_IMAGE=mcr.microsoft.com/dotnet/sdk:6.0
 ARG DOTNET_RUNTIME_IMAGE=mcr.microsoft.com/dotnet/aspnet:6.0-bookworm-slim
 
@@ -8,7 +8,7 @@ ARG VITE_BUILD_TIMESTAMP
 ENV VITE_BUILD_TIMESTAMP=${VITE_BUILD_TIMESTAMP}
 WORKDIR /src/app
 COPY app/package.json app/pnpm-lock.yaml ./
-RUN npx --yes pnpm@10.15.0 install --frozen-lockfile
+RUN npx --yes pnpm@11.28.11 install --frozen-lockfile
 COPY app/ ./
 RUN npm run build
 

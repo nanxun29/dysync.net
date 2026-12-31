@@ -1,17 +1,22 @@
-import { createRouter, createWebHashHistory } from 'vue-router';
-import { reactive } from 'vue';
-import routes from './routes';
-import guards from './guards';
+import { setupLayouts } from 'virtual:generated-layouts'
+import { createRouter, createWebHistory } from 'vue-router'
+import { handleHotUpdate, routes } from 'vue-router/auto-routes'
 
-const router = createRouter(
-  {
-    history: createWebHashHistory(),
-    routes,
-  }
-);
-// console.log(router)
-// 注册导航守卫
-guards.before.forEach(router.beforeEach);
-guards.after.forEach(router.afterEach);
+import { setupRouterGuard } from './guard'
 
-export default router;
+const router = createRouter({
+  history: createWebHistory(),
+  routes: setupLayouts(routes),
+
+  scrollBehavior() {
+    return { left: 0, top: 0, behavior: 'smooth' }
+  },
+})
+
+setupRouterGuard(router)
+
+export default router
+
+if (import.meta.hot) {
+  handleHotUpdate(router)
+}
