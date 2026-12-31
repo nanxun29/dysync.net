@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { EyeIcon, EyeOffIcon, Loader2Icon, LockKeyholeIcon, PlayIcon, UserIcon } from '@lucide/vue'
+import { CircleAlertIcon, Loader2Icon, LockKeyholeIcon, PlayIcon, UserIcon } from '@lucide/vue'
 import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
 
+import PasswordInput from '@/components/dysync/password-input.vue'
+import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
@@ -15,7 +17,6 @@ const { login, loading } = useAuth()
 
 const username = ref('')
 const password = ref('')
-const showPassword = ref(false)
 const errorText = ref('')
 
 async function onSubmit() {
@@ -102,30 +103,21 @@ async function onSubmit() {
               <div class="grid gap-2">
                 <Label for="password">密码</Label>
                 <div class="relative">
-                  <LockKeyholeIcon class="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-                  <Input
+                  <LockKeyholeIcon class="pointer-events-none absolute left-3 top-1/2 z-10 size-4 -translate-y-1/2 text-muted-foreground" />
+                  <PasswordInput
                     id="password"
                     v-model="password"
-                    :type="showPassword ? 'text' : 'password'"
                     autocomplete="current-password"
                     placeholder="请输入密码"
-                    class="px-9"
+                    class="ps-9"
                   />
-                  <button
-                    type="button"
-                    class="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground transition-colors hover:text-foreground"
-                    :aria-label="showPassword ? '隐藏密码' : '显示密码'"
-                    @click="showPassword = !showPassword"
-                  >
-                    <EyeOffIcon v-if="showPassword" class="size-4" />
-                    <EyeIcon v-else class="size-4" />
-                  </button>
                 </div>
               </div>
 
-              <p v-if="errorText" class="text-sm text-destructive" role="alert">
-                {{ errorText }}
-              </p>
+              <Alert v-if="errorText" variant="destructive">
+                <CircleAlertIcon />
+                <AlertDescription>{{ errorText }}</AlertDescription>
+              </Alert>
 
               <Button type="submit" class="mt-1 h-9 w-full" :disabled="loading">
                 <Loader2Icon v-if="loading" class="size-4 animate-spin" />

@@ -1,15 +1,16 @@
 <script setup lang="ts">
-import { Loader2Icon, PlayIcon, RefreshCwIcon, SearchIcon, XIcon } from '@lucide/vue'
+import { Loader2Icon, PlayIcon, RefreshCwIcon } from '@lucide/vue'
 import { computed, onMounted, ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
 
+import PageErrorAlert from '@/components/dysync/page-error-alert.vue'
+import SearchInput from '@/components/dysync/search-input.vue'
 import SimpleSelect from '@/components/dysync/simple-select.vue'
 import StatusBadge from '@/components/dysync/status-badge.vue'
 import { BasicPage } from '@/components/global-layout'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import { errorMessage } from '@/lib/api-client'
 import { formatBytes, formatDateTime } from '@/lib/format'
@@ -19,6 +20,7 @@ defineOptions({ name: 'DouyinPage' })
 
 const loading = ref(false)
 const loadingMore = ref(false)
+const loadError = ref('')
 const summary = ref<any>({ accounts: [] })
 const authors = ref<any[]>([])
 const videos = ref<any[]>([])
@@ -44,6 +46,7 @@ const typeTabs = computed(() => [
   { key: 'series', label: '短剧', count: Number(summary.value.series || 0) },
 ])
 const hasMore = computed(() => videos.value.length < total.value)
+const hasFilter = computed(() => !!keyword.value.trim() || !!authorId.value || type.value !== 'all' || order.value !== 'latest')
 
 async function loadSummary() {
   try {
@@ -70,6 +73,7 @@ async function loadVideos(reset = true) {
   if (reset) {
     pageIndex.value = 1
     loading.value = true
+    loadError.value = ''
   }
   else {
     loadingMore.value = true
@@ -89,10 +93,14 @@ async function loadVideos(reset = true) {
     total.value = Number(res?.total || list.length)
   }
   catch (err) {
-    toast.error(errorMessage(err, '加载视频列表失败'))
+    const msg = errorMessage(err, '加载视频列表失败')
     if (reset) {
+      loadError.value = msg
       videos.value = []
       total.value = 0
+    }
+    else {
+      toast.error(msg)
     }
   }
   finally {
@@ -124,12 +132,26 @@ function selectType(key: string) {
   type.value = key
   void loadVideos()
 }
+function resetFilters() {
+  keyword.value = ''
+  authorId.value = ''
+  type.value = 'all'
+  order.value = 'latest'
+  void loadVideos()
+}
 
 let timer: ReturnType<typeof setTimeout> | null = null
+function submitSearch() {
+  if (timer)
+    clearTimeout(timer)
+  void loadVideos()
+}
 watch(keyword, () => {
   if (timer)
     clearTimeout(timer)
-  timer = setTimeout(loadVideos, 350)
+  timer = setTimeout(() => {
+    void loadVideos()
+  }, 350)
 })
 watch(order, () => loadVideos())
 watch(authorId, () => loadVideos())
@@ -141,7 +163,7 @@ onMounted(async () => {
 </script>
 
 <template>
-  <BasicPage title="我的抖音" sticky>
+  <BasicPage title="我的抖音">
     <template #actions>
       <SimpleSelect
         v-if="(summary.accounts || []).length > 1"
@@ -157,32 +179,37 @@ onMounted(async () => {
     </template>
 
     <div class="space-y-3">
-      <div v-if="authors.length" class="-mx-1 flex gap-2 overflow-x-auto px-1 pb-1">
-        <button
-          type="button"
-          class="flex shrink-0 items-center gap-1.5 rounded-full border bg-card px-3 py-1.5 text-xs font-medium shadow-xs transition-colors hover:border-ring"
-          :class="!authorId ? 'border-primary bg-primary text-primary-foreground' : ''"
-          @click="authorId = ''"
-        >
-          全部博主
-        </button>
-        <button
-          v-for="a in authors"
-          :key="a.authorId || a.name"
-          type="button"
-          class="flex shrink-0 items-center gap-2 rounded-full border bg-card py-1 pr-3 pl-1 text-xs font-medium shadow-xs transition-colors hover:border-ring"
-          :class="authorId === a.authorId ? 'border-primary bg-primary text-primary-foreground' : ''"
-          @click="selectAuthor(a.authorId)"
-        >
-          <img v-if="a.sampleVideoId" :src="videoApi.avatar(a.sampleVideoId)" alt="" class="size-6 rounded-full bg-muted object-cover" loading="lazy">
-          <span class="max-w-28 truncate">{{ a.name || '未知博主' }}</span>
-          <span class="opacity-60 tabular-nums">{{ a.count ?? 0 }}</span>
-        </button>
+      <PageErrorAlert :message="loadError" @retry="loadVideos(true)" />
+
+      <div v-if="authors.length" class="relative">
+        <div class="no-scrollbar flex gap-2 overflow-x-auto pb-1 pr-6">
+          <button
+            type="button"
+            class="flex shrink-0 items-center gap-1.5 rounded-full border bg-card px-3 py-1.5 text-xs font-medium shadow-xs transition-colors hover:border-ring"
+            :class="!authorId ? 'border-primary bg-primary text-primary-foreground' : ''"
+            @click="authorId = ''"
+          >
+            全部博主
+          </button>
+          <button
+            v-for="a in authors"
+            :key="a.authorId || a.name"
+            type="button"
+            class="flex shrink-0 items-center gap-2 rounded-full border bg-card py-1 pr-3 pl-1 text-xs font-medium shadow-xs transition-colors hover:border-ring"
+            :class="authorId === a.authorId ? 'border-primary bg-primary text-primary-foreground' : ''"
+            @click="selectAuthor(a.authorId)"
+          >
+            <img v-if="a.sampleVideoId" :src="videoApi.avatar(a.sampleVideoId)" alt="" class="size-6 rounded-full bg-muted object-cover" loading="lazy">
+            <span class="max-w-28 truncate">{{ a.name || '未知博主' }}</span>
+            <span class="opacity-60 tabular-nums">{{ a.count ?? 0 }}</span>
+          </button>
+        </div>
+        <div class="pointer-events-none absolute inset-y-0 right-0 w-8 bg-gradient-to-l from-background to-transparent" />
       </div>
 
-      <Card>
+      <Card class="gap-0 overflow-hidden py-0">
         <div class="flex flex-wrap items-center gap-2 p-3">
-          <div class="flex max-w-full gap-1 overflow-x-auto rounded-lg bg-muted p-0.5">
+          <div class="no-scrollbar flex max-w-full gap-1 overflow-x-auto rounded-lg bg-muted p-0.5">
             <button
               v-for="t in typeTabs"
               :key="t.key"
@@ -195,14 +222,13 @@ onMounted(async () => {
               <span class="text-[11px] opacity-60 tabular-nums">{{ t.count }}</span>
             </button>
           </div>
-          <div class="relative ml-auto min-w-36 flex-1 sm:max-w-56">
-            <SearchIcon class="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-            <Input v-model="keyword" placeholder="搜索标题或博主" class="h-9 pr-8 pl-8" />
-            <button v-if="keyword" type="button" class="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground" aria-label="清除搜索" @click="keyword = ''">
-              <XIcon class="size-4" />
-            </button>
+          <div class="flex w-full min-w-0 items-center gap-2 sm:ml-auto sm:w-auto">
+            <SearchInput v-model="keyword" placeholder="搜索标题或博主" class="min-w-0 flex-1 sm:w-56" @submit="submitSearch" />
+            <SimpleSelect v-model="order" :options="orderOptions" class="w-28 shrink-0" placeholder="排序方式" />
+            <Button v-if="hasFilter" variant="ghost" size="sm" class="shrink-0" @click="resetFilters">
+              重置
+            </Button>
           </div>
-          <SimpleSelect v-model="order" :options="orderOptions" class="w-30" placeholder="排序方式" />
         </div>
       </Card>
 

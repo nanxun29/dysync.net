@@ -1,16 +1,23 @@
 <script setup lang="ts">
-import { AlertTriangleIcon, CheckCircle2Icon, ClockIcon, Loader2Icon, MoreHorizontalIcon, RefreshCwIcon, RotateCcwIcon, SearchIcon, XIcon } from '@lucide/vue'
+import type { Component } from 'vue'
+
+import { AlertTriangleIcon, ArchiveIcon, CheckCircle2Icon, ChevronDownIcon, ClockIcon, Loader2Icon, MoreHorizontalIcon, PauseIcon, PlayIcon, RefreshCwIcon, RotateCcwIcon, SlidersHorizontalIcon, Trash2Icon, Undo2Icon, XCircleIcon } from '@lucide/vue'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
 
+import PageErrorAlert from '@/components/dysync/page-error-alert.vue'
+import PaginationBar from '@/components/dysync/pagination-bar.vue'
+import SearchInput from '@/components/dysync/search-input.vue'
 import SimpleSelect from '@/components/dysync/simple-select.vue'
 import StatusBadge from '@/components/dysync/status-badge.vue'
 import { BasicPage } from '@/components/global-layout'
+import { Alert, AlertDescription } from '@/components/ui/alert'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
-import { Input } from '@/components/ui/input'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Progress } from '@/components/ui/progress'
 import { Skeleton } from '@/components/ui/skeleton'
 import { errorMessage } from '@/lib/api-client'
@@ -28,6 +35,16 @@ const ACTION_LABELS: Record<string, string> = {
   'archive': '隐藏历史',
   'retry-failed': '重试失败项',
   'confirm-cleanup': '确认清理空目录',
+}
+const ACTION_ICONS: Record<string, Component> = {
+  'pause': PauseIcon,
+  'resume': PlayIcon,
+  'cancel': XCircleIcon,
+  'cleanup': Trash2Icon,
+  'rollback': Undo2Icon,
+  'archive': ArchiveIcon,
+  'retry-failed': RotateCcwIcon,
+  'confirm-cleanup': Trash2Icon,
 }
 const STAGE_LABELS: Record<number, string> = {
   0: '等待中',
@@ -48,9 +65,14 @@ const STAGE_LABELS: Record<number, string> = {
 }
 
 const loading = ref(false)
+const loadError = ref('')
+const mobileFilterOpen = ref(false)
+const actingKey = ref('')
 const summary = ref<any>({})
 const tasks = ref<any[]>([])
 const totalCount = ref(0)
+const pageIndex = ref(1)
+const pageSize = 20
 const keyword = ref('')
 const typeFilter = ref('all')
 const statusFilter = ref('all')
@@ -71,7 +93,9 @@ const statusOptions = [
   { label: '已完成', value: '3' },
   { label: '已暂停', value: '7' },
 ]
-const hasFilter = computed(() => !!keyword.value.trim() || typeFilter.value !== 'all' || statusFilter.value !== 'all')
+const totalPages = computed(() => Math.max(1, Math.ceil(totalCount.value / pageSize)))
+const activeSecondaryFilters = computed(() => (typeFilter.value !== 'all' ? 1 : 0) + (statusFilter.value !== 'all' ? 1 : 0))
+const hasFilter = computed(() => !!keyword.value.trim() || activeSecondaryFilters.value > 0)
 
 const summaryItems = computed(() => [
   { label: '排队', value: formatNumber(summary.value.queued ?? 0), tone: 'text-muted-foreground' },
@@ -87,6 +111,14 @@ const storageHealthy = computed(() => {
     return true
   return Number(health.status) === 0
 })
+const globalStorageReason = computed(() => String(summary.value.storageHealth?.message || '').trim())
+
+function isDuplicateGlobalError(t: any): boolean {
+  if (storageHealthy.value || !t.errorMessage)
+    return false
+  const msg = String(t.errorMessage).trim()
+  return Number(t.status) === 2 && (!!globalStorageReason.value && msg === globalStorageReason.value)
+}
 
 const detailOpen = ref(false)
 const detailTask = ref<any>(null)
@@ -155,10 +187,13 @@ async function loadSummary() {
     summary.value = {}
   }
 }
-async function loadList() {
-  loading.value = true
+async function loadList(silent = false) {
+  if (!silent) {
+    loading.value = true
+    loadError.value = ''
+  }
   try {
-    const params: Record<string, any> = { pageIndex: 1, pageSize: 50, keyword: keyword.value.trim() || undefined }
+    const params: Record<string, any> = { pageIndex: pageIndex.value, pageSize, keyword: keyword.value.trim() || undefined }
     if (typeFilter.value !== 'all')
       params.type = Number(typeFilter.value)
     if (statusFilter.value === 'failed')
@@ -168,17 +203,26 @@ async function loadList() {
     const res = await taskApi.list(params)
     tasks.value = Array.isArray(res?.items) ? res.items : []
     totalCount.value = Number(res?.totalCount || tasks.value.length)
+    loadError.value = ''
+    const maxPage = Math.max(1, Math.ceil(totalCount.value / pageSize))
+    if (!silent && pageIndex.value > maxPage) {
+      pageIndex.value = maxPage
+      await loadList(false)
+    }
   }
   catch (err) {
-    toast.error(errorMessage(err, '加载任务列表失败'))
-    tasks.value = []
+    if (!silent) {
+      loadError.value = errorMessage(err, '加载任务列表失败')
+      tasks.value = []
+    }
   }
   finally {
-    loading.value = false
+    if (!silent)
+      loading.value = false
   }
 }
-async function refreshAll() {
-  await Promise.all([loadSummary(), loadList()])
+async function refreshAll(silent = false) {
+  await Promise.all([loadSummary(), loadList(silent)])
 }
 
 async function startSync() {
@@ -215,13 +259,20 @@ async function probeStorage() {
 }
 
 async function runAction(t: any, action: string) {
+  const key = `${t.id}:${action}`
   const label = ACTION_LABELS[action] || action
   const doAction = async () => {
-    await taskApi.action(Number(t.type), t.id, action)
-    toast.success(`${label}操作已提交`)
-    await refreshAll()
-    if (detailOpen.value && detailTask.value?.id === t.id)
-      await openDetail(t)
+    actingKey.value = key
+    try {
+      await taskApi.action(Number(t.type), t.id, action)
+      toast.success(`${label}操作已提交`)
+      await refreshAll(true)
+      if (detailOpen.value && detailTask.value?.id === t.id)
+        await openDetail(t)
+    }
+    finally {
+      actingKey.value = ''
+    }
   }
   if (isDangerAction(action)) {
     askConfirm({
@@ -235,6 +286,8 @@ async function runAction(t: any, action: string) {
     })
     return
   }
+  if (actingKey.value)
+    return
   try {
     await doAction()
   }
@@ -243,13 +296,20 @@ async function runAction(t: any, action: string) {
   }
 }
 async function retryFailed(t: any) {
+  const key = `${t.id}:retry-failed`
+  if (actingKey.value)
+    return
+  actingKey.value = key
   try {
     await taskApi.retryFailed(Number(t.type), t.id)
     toast.success('重试任务已提交')
-    await refreshAll()
+    await refreshAll(true)
   }
   catch (err) {
     toast.error(errorMessage(err, '重试失败'))
+  }
+  finally {
+    actingKey.value = ''
   }
 }
 async function openDetail(t: any) {
@@ -292,19 +352,35 @@ function resetFilters() {
 }
 
 let searchTimer: ReturnType<typeof setTimeout> | null = null
+function submitSearch() {
+  if (searchTimer)
+    clearTimeout(searchTimer)
+  if (pageIndex.value !== 1)
+    pageIndex.value = 1
+  else
+    void loadList()
+}
 watch(keyword, () => {
   if (searchTimer)
     clearTimeout(searchTimer)
-  searchTimer = setTimeout(loadList, 350)
+  searchTimer = setTimeout(submitSearch, 350)
 })
-watch([typeFilter, statusFilter], loadList)
+watch([typeFilter, statusFilter], () => {
+  if (pageIndex.value !== 1)
+    pageIndex.value = 1
+  else
+    void loadList()
+})
+watch(pageIndex, () => {
+  void loadList()
+})
 
 let timer: ReturnType<typeof setInterval> | null = null
 onMounted(async () => {
   await refreshAll()
   timer = setInterval(() => {
     if (!document.hidden && !confirm.open && !detailOpen.value)
-      void refreshAll()
+      void refreshAll(true)
   }, 8000)
 })
 onBeforeUnmount(() => {
@@ -314,8 +390,37 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <BasicPage title="任务中心" sticky>
+  <BasicPage title="任务中心">
+    <template #status>
+      <Popover v-if="!storageHealthy">
+        <PopoverTrigger as-child>
+          <button
+            type="button"
+            class="inline-flex h-6 items-center gap-1.5 rounded-full border border-destructive/40 bg-destructive/10 px-2.5 text-xs font-medium text-destructive transition-colors hover:bg-destructive/20"
+          >
+            <AlertTriangleIcon class="size-3.5 shrink-0" />
+            存储异常
+          </button>
+        </PopoverTrigger>
+        <PopoverContent align="start" class="w-80 space-y-2 p-3 text-xs">
+          <div class="font-medium text-destructive">
+            存储节点暂不可用
+          </div>
+          <p class="break-words leading-relaxed text-muted-foreground">
+            {{ globalStorageReason || '存储连接异常，相关同步任务已暂停等待恢复' }}
+          </p>
+          <div v-if="summary.storageHealth?.nextRetryAt" class="text-[11px] text-muted-foreground">
+            预计下次自动探测：{{ formatDateTime(summary.storageHealth.nextRetryAt) }}
+          </div>
+        </PopoverContent>
+      </Popover>
+    </template>
     <template #actions>
+      <Button v-if="!storageHealthy" variant="outline" size="sm" :disabled="probing" @click="probeStorage">
+        <Loader2Icon v-if="probing" class="animate-spin" />
+        <CheckCircle2Icon v-else />
+        存储探测
+      </Button>
       <Button size="sm" :disabled="starting" @click="startSync">
         <Loader2Icon v-if="starting" class="animate-spin" />
         <RefreshCwIcon v-else />
@@ -331,7 +436,7 @@ onBeforeUnmount(() => {
           <DropdownMenuItem :disabled="probing" @click="probeStorage">
             <CheckCircle2Icon />存储探测
           </DropdownMenuItem>
-          <DropdownMenuItem @click="refreshAll">
+          <DropdownMenuItem @click="refreshAll()">
             <RefreshCwIcon />刷新列表
           </DropdownMenuItem>
         </DropdownMenuContent>
@@ -339,38 +444,60 @@ onBeforeUnmount(() => {
     </template>
 
     <div class="space-y-4">
+      <PageErrorAlert :message="loadError" @retry="refreshAll()" />
+
       <Card class="gap-0 overflow-hidden py-0">
-        <div class="flex items-stretch overflow-x-auto">
-          <div v-for="item in summaryItems" :key="item.label" class="flex min-w-24 flex-1 shrink-0 items-center justify-between gap-2 border-r px-4 py-3">
+        <div class="no-scrollbar flex items-stretch overflow-x-auto">
+          <div v-for="item in summaryItems" :key="item.label" class="flex min-w-24 flex-1 shrink-0 items-center justify-between gap-2 border-r px-4 py-3 last:border-r-0">
             <span class="text-xs whitespace-nowrap text-muted-foreground">{{ item.label }}</span>
             <span class="text-base font-bold tabular-nums" :class="item.tone">{{ item.value }}</span>
-          </div>
-          <div class="flex min-w-28 flex-1 shrink-0 items-center justify-between gap-2 px-4 py-3">
-            <span class="text-xs whitespace-nowrap text-muted-foreground">存储状态</span>
-            <span class="flex items-center gap-1.5 text-sm font-semibold whitespace-nowrap">
-              <span class="size-1.5 rounded-full" :class="storageHealthy ? 'bg-emerald-500' : 'bg-destructive'" />
-              {{ storageHealthy ? '正常' : '异常' }}
-            </span>
           </div>
         </div>
       </Card>
 
-      <Card class="overflow-hidden">
-        <div class="flex flex-wrap items-center gap-2 border-b p-3">
-          <div class="relative min-w-40 flex-1 sm:max-w-72">
-            <SearchIcon class="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-            <Input v-model="keyword" placeholder="搜索任务名称或错误原因" class="h-9 pr-8 pl-8" />
-            <button v-if="keyword" type="button" class="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground" aria-label="清除搜索" @click="keyword = ''">
-              <XIcon class="size-4" />
-            </button>
+      <Card class="gap-0 overflow-hidden py-0">
+        <div class="space-y-2 border-b p-3">
+          <div class="flex flex-wrap items-center gap-2">
+            <SearchInput
+              v-model="keyword"
+              placeholder="搜索任务名称或错误原因"
+              class="min-w-0 flex-1 md:max-w-72"
+              @submit="submitSearch"
+            />
+            <Button
+              variant="outline"
+              size="sm"
+              class="shrink-0 md:hidden"
+              @click="mobileFilterOpen = !mobileFilterOpen"
+            >
+              <SlidersHorizontalIcon class="size-3.5" />
+              筛选
+              <Badge v-if="activeSecondaryFilters" variant="secondary" class="ml-0.5 h-4 px-1 text-[10px]">
+                {{ activeSecondaryFilters }}
+              </Badge>
+              <ChevronDownIcon class="size-3.5 transition-transform" :class="mobileFilterOpen ? 'rotate-180' : ''" />
+            </Button>
+            <div class="hidden items-center gap-2 md:flex">
+              <SimpleSelect v-model="typeFilter" :options="typeOptions" class="w-36" placeholder="任务类型" />
+              <SimpleSelect v-model="statusFilter" :options="statusOptions" class="w-36" placeholder="任务状态" />
+              <Button v-if="hasFilter" variant="ghost" size="sm" @click="resetFilters">
+                重置
+              </Button>
+            </div>
+            <div class="ml-auto hidden text-xs text-muted-foreground md:block">
+              共 {{ formatNumber(totalCount) }} 个任务 · 每 8 秒自动刷新
+            </div>
           </div>
-          <SimpleSelect v-model="typeFilter" :options="typeOptions" class="w-36" placeholder="任务类型" />
-          <SimpleSelect v-model="statusFilter" :options="statusOptions" class="w-36" placeholder="任务状态" />
-          <Button v-if="hasFilter" variant="ghost" size="sm" @click="resetFilters">
-            重置
-          </Button>
-          <div class="ml-auto text-xs text-muted-foreground">
-            共 {{ formatNumber(totalCount) }} 个任务 · 每 8 秒自动刷新
+
+          <div v-if="mobileFilterOpen" class="grid grid-cols-2 gap-2 pt-1 md:hidden">
+            <SimpleSelect v-model="typeFilter" :options="typeOptions" placeholder="任务类型" />
+            <SimpleSelect v-model="statusFilter" :options="statusOptions" placeholder="任务状态" />
+            <div class="col-span-2 flex items-center justify-between text-xs text-muted-foreground">
+              <span>共 {{ formatNumber(totalCount) }} 个任务</span>
+              <Button v-if="hasFilter" variant="ghost" size="xs" @click="resetFilters">
+                重置筛选
+              </Button>
+            </div>
           </div>
         </div>
 
@@ -385,7 +512,7 @@ onBeforeUnmount(() => {
           <div
             v-for="t in tasks"
             :key="`${t.type}-${t.id}`"
-            class="flex min-w-0 cursor-pointer flex-col gap-3 p-4 transition-colors hover:bg-muted/40 md:flex-row md:items-start"
+            class="flex min-w-0 cursor-pointer flex-col gap-3 overflow-hidden p-4 transition-colors hover:bg-muted/40 md:flex-row md:items-start"
             @click="openDetail(t)"
           >
             <div class="flex min-w-0 flex-1 gap-3">
@@ -418,23 +545,29 @@ onBeforeUnmount(() => {
                 <div v-if="t.currentFile" class="truncate text-xs text-muted-foreground">
                   当前：{{ t.currentFile }}
                 </div>
-                <div v-if="t.errorMessage" class="flex items-start gap-1.5 rounded-md border border-destructive/30 border-l-[3px] bg-card px-2.5 py-1.5 text-xs break-words text-destructive">
-                  <AlertTriangleIcon class="mt-0.5 size-3.5 shrink-0" />
-                  <span class="min-w-0 flex-1">{{ t.errorMessage }}</span>
-                </div>
+                <Alert v-if="t.errorMessage && !isDuplicateGlobalError(t)" variant="destructive" class="py-2">
+                  <AlertTriangleIcon />
+                  <AlertDescription class="min-w-0 break-all text-xs text-foreground/90">
+                    {{ t.errorMessage }}
+                  </AlertDescription>
+                </Alert>
               </div>
             </div>
-            <div class="flex shrink-0 flex-wrap items-center gap-1.5 pl-12 md:justify-end md:pl-0" @click.stop>
-              <Button v-if="(t.availableActions || []).includes('retry-failed')" variant="outline" size="sm" @click="retryFailed(t)">
-                <RotateCcwIcon />重试失败项
+            <div v-if="(t.availableActions || []).length" class="flex shrink-0 flex-wrap items-center gap-1.5 pl-12 md:justify-end md:pl-0" @click.stop>
+              <Button v-if="(t.availableActions || []).includes('retry-failed')" variant="outline" size="sm" :disabled="actingKey === `${t.id}:retry-failed`" @click="retryFailed(t)">
+                <Loader2Icon v-if="actingKey === `${t.id}:retry-failed`" class="animate-spin" />
+                <RotateCcwIcon v-else />
+                重试失败项
               </Button>
               <Button
                 v-for="action in actionsOf(t).slice(0, 2)"
                 :key="action"
-                :variant="isDangerAction(action) ? 'outline' : 'outline'"
+                variant="outline"
                 size="sm"
+                :disabled="actingKey === `${t.id}:${action}`"
                 @click="runAction(t, action)"
               >
+                <Loader2Icon v-if="actingKey === `${t.id}:${action}`" class="animate-spin" />
                 {{ ACTION_LABELS[action] || action }}
               </Button>
               <DropdownMenu v-if="actionsOf(t).length > 2">
@@ -443,13 +576,14 @@ onBeforeUnmount(() => {
                     <MoreHorizontalIcon />
                   </Button>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
+                <DropdownMenuContent align="end" class="w-40">
                   <DropdownMenuItem
                     v-for="action in actionsOf(t).slice(2)"
                     :key="action"
                     :variant="isDangerAction(action) ? 'destructive' : 'default'"
                     @click="runAction(t, action)"
                   >
+                    <component :is="ACTION_ICONS[action]" v-if="ACTION_ICONS[action]" />
                     {{ ACTION_LABELS[action] || action }}
                   </DropdownMenuItem>
                 </DropdownMenuContent>
@@ -457,6 +591,12 @@ onBeforeUnmount(() => {
             </div>
           </div>
         </div>
+        <PaginationBar
+          v-model:page="pageIndex"
+          :total="totalCount"
+          :total-pages="totalPages"
+          :loading="loading"
+        />
       </Card>
     </div>
 
@@ -498,10 +638,12 @@ onBeforeUnmount(() => {
               </div>
             </div>
           </div>
-          <div v-if="detailTask.errorMessage" class="flex items-start gap-2 rounded-md border border-destructive/30 border-l-[3px] px-3 py-2 text-xs break-words text-destructive">
-            <AlertTriangleIcon class="mt-0.5 size-3.5 shrink-0" />
-            <span class="min-w-0 flex-1">{{ detailTask.errorMessage }}</span>
-          </div>
+          <Alert v-if="detailTask.errorMessage" variant="destructive">
+            <AlertTriangleIcon />
+            <AlertDescription class="break-words">
+              {{ detailTask.errorMessage }}
+            </AlertDescription>
+          </Alert>
           <div>
             <div class="mb-1.5 text-xs font-semibold text-muted-foreground">
               任务条目
@@ -537,8 +679,15 @@ onBeforeUnmount(() => {
           <Button variant="outline" size="sm" @click="detailOpen = false">
             关闭
           </Button>
-          <Button v-if="detailTask && (detailTask.availableActions || []).includes('retry-failed')" size="sm" @click="detailTask && retryFailed(detailTask)">
-            <RotateCcwIcon />重试失败项
+          <Button
+            v-if="detailTask && (detailTask.availableActions || []).includes('retry-failed')"
+            size="sm"
+            :disabled="actingKey === `${detailTask.id}:retry-failed`"
+            @click="detailTask && retryFailed(detailTask)"
+          >
+            <Loader2Icon v-if="actingKey === `${detailTask.id}:retry-failed`" class="animate-spin" />
+            <RotateCcwIcon v-else />
+            重试失败项
           </Button>
         </DialogFooter>
       </DialogContent>

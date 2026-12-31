@@ -27,7 +27,7 @@ function handleSelect(mode: BasicColorSchema) {
       v-for="item in options"
       :key="item.value"
       :value="t(item.labelKey)"
-      @click="handleSelect(item.value)"
+      @select="handleSelect(item.value)"
     >
       <CommandItemHasIcon :name="t(item.labelKey)" :icon="item.icon" />
     </CommandItem>

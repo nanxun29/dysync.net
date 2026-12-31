@@ -83,7 +83,7 @@ jobs:
           echo "PACKAGE_ASSEMBLY_VERSION=$PACKAGE_VERSION.0" >> "$GITHUB_ENV"
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 6.0.x
@@ -91,7 +91,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - name: Build package
         run: |
-          npx --yes pnpm@10.15.0 --dir app install --frozen-lockfile
+          npx --yes pnpm@11.28.11 --dir app install --frozen-lockfile
           bash scripts/build-fnos-package.sh artifacts
       - name: Verify package and startup
         run: |

@@ -1,6 +1,8 @@
 <script setup lang="ts">
+import { useEventListener } from '@vueuse/core'
 import { useCookies } from '@vueuse/integrations/useCookies'
 import { storeToRefs } from 'pinia'
+import { shallowRef } from 'vue'
 import { RouterView } from 'vue-router'
 
 import { sidebarData } from '@/components/app-sidebar/data/sidebar-data'
@@ -19,7 +21,12 @@ import { useThemeStore } from '@/stores/theme'
 const defaultOpen = useCookies([SIDEBAR_COOKIE_NAME])
 const themeStore = useThemeStore()
 const { contentLayout } = storeToRefs(themeStore)
-const { asideVariant, userMenuPosition } = storeToRefs(useSidebarConfigStore())
+const { asideVariant } = storeToRefs(useSidebarConfigStore())
+
+const scrolled = shallowRef(false)
+useEventListener(window, 'scroll', () => {
+  scrolled.value = (document.body.scrollTop || document.documentElement.scrollTop) > 10
+}, { passive: true })
 </script>
 
 <template>
@@ -27,21 +34,22 @@ const { asideVariant, userMenuPosition } = storeToRefs(useSidebarConfigStore())
     <AppSidebar />
     <SidebarInset class="min-w-0 max-w-full">
       <header
-        class="sticky top-0 z-40 flex h-14 shrink-0 items-center gap-3 border-b bg-background/85 p-4 backdrop-blur-md transition-[width,height] ease-linear supports-backdrop-filter:bg-background/75 sm:gap-4"
-        :class="asideVariant === 'inset' ? 'md:top-2 md:rounded-t-xl' : ''"
+        :class="cn(
+          'sticky top-0 z-40 flex h-14 shrink-0 items-center gap-2 border-b px-3 transition-[background-color,box-shadow,border-color] duration-200 sm:gap-3 sm:px-4',
+          asideVariant === 'inset' ? 'md:rounded-t-xl' : '',
+          scrolled
+            ? 'border-border/80 bg-background/80 shadow-xs backdrop-blur-lg'
+            : 'border-border/60 bg-background shadow-none',
+        )"
       >
         <SidebarTrigger class="-ml-1" />
-        <Separator orientation="vertical" />
+        <Separator orientation="vertical" class="!h-5" />
         <CommandMenuPanel />
         <div class="flex-1" />
-        <div class="ml-auto flex items-center space-x-2">
+        <div class="ml-auto flex items-center gap-2">
           <ToggleTheme />
           <ThemePopover />
-          <UserMenu
-            v-if="userMenuPosition === 'header'"
-            :user="sidebarData.user"
-          />
-          <div v-else class="md:hidden">
+          <div class="md:hidden">
             <UserMenu :user="sidebarData.user" />
           </div>
         </div>
@@ -49,8 +57,8 @@ const { asideVariant, userMenuPosition } = storeToRefs(useSidebarConfigStore())
 
       <main
         :class="cn(
-          'relative grow p-4',
-          contentLayout === 'centered' ? 'container mx-auto ' : '',
+          'relative grow min-w-0 p-4',
+          contentLayout === 'centered' ? 'container mx-auto' : '',
         )"
       >
         <RouterView />

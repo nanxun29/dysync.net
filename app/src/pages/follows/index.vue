@@ -1,11 +1,15 @@
 <script setup lang="ts">
-import { BellIcon, BellOffIcon, FolderIcon, HeartIcon, Loader2Icon, MoreHorizontalIcon, PencilIcon, PlusIcon, RefreshCwIcon, SearchIcon, Trash2Icon, UserPlusIcon, XIcon } from '@lucide/vue'
+import { BellIcon, BellOffIcon, ChevronDownIcon, FolderIcon, HeartIcon, Loader2Icon, MoreHorizontalIcon, PencilIcon, PlusIcon, RefreshCwIcon, SlidersHorizontalIcon, Trash2Icon, UserPlusIcon } from '@lucide/vue'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
 
+import PageErrorAlert from '@/components/dysync/page-error-alert.vue'
+import PaginationBar from '@/components/dysync/pagination-bar.vue'
+import SearchInput from '@/components/dysync/search-input.vue'
 import SimpleSelect from '@/components/dysync/simple-select.vue'
 import StatusBadge from '@/components/dysync/status-badge.vue'
 import { BasicPage } from '@/components/global-layout'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -24,6 +28,8 @@ defineOptions({ name: 'FollowsPage' })
 const groups = ref<any[]>([])
 const activeKey = ref('')
 const loading = ref(false)
+const loadError = ref('')
+const mobileFilterOpen = ref(false)
 const syncing = ref(false)
 const follows = ref<any[]>([])
 const total = ref(0)
@@ -95,6 +101,7 @@ async function loadList() {
     return
   }
   loading.value = true
+  loadError.value = ''
   try {
     const res = await followApi.paged({
       pageIndex: pageIndex.value,
@@ -106,7 +113,7 @@ async function loadList() {
     total.value = Number(res?.total || 0)
   }
   catch (err) {
-    toast.error(errorMessage(err, '加载关注列表失败'))
+    loadError.value = errorMessage(err, '加载关注列表失败')
     follows.value = []
     total.value = 0
   }
@@ -324,18 +331,29 @@ function switchAccount(key: string) {
 }
 
 let timer: ReturnType<typeof setTimeout> | null = null
+function submitSearch() {
+  if (timer)
+    clearTimeout(timer)
+  if (pageIndex.value !== 1)
+    pageIndex.value = 1
+  else
+    loadList()
+}
 watch(keyword, () => {
   if (timer)
     clearTimeout(timer)
-  timer = setTimeout(() => {
-    pageIndex.value = 1
-    loadList()
-  }, 350)
+  timer = setTimeout(submitSearch, 350)
 })
-watch([stateFilter], () => {
+watch(stateFilter, () => {
   pageIndex.value = 1
 })
-watch([pageIndex, pageSize], loadList)
+watch(pageIndex, loadList)
+watch(pageSize, () => {
+  if (pageIndex.value !== 1)
+    pageIndex.value = 1
+  else
+    loadList()
+})
 watch(activeKey, () => {
   pageIndex.value = 1
   loadList()
@@ -348,7 +366,7 @@ onMounted(async () => {
 </script>
 
 <template>
-  <BasicPage title="关注列表" sticky>
+  <BasicPage title="关注列表">
     <template #actions>
       <Button variant="outline" size="sm" :disabled="syncing" @click="syncFollows">
         <Loader2Icon v-if="syncing" class="animate-spin" />
@@ -360,36 +378,64 @@ onMounted(async () => {
     </template>
 
     <div class="space-y-3">
-      <div v-if="groups.length" class="-mx-1 flex gap-2 overflow-x-auto px-1 pb-1">
-        <button
-          v-for="g in groups"
-          :key="String(g.key)"
-          type="button"
-          class="flex shrink-0 items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors"
-          :class="String(g.key) === activeKey ? 'border-primary bg-primary text-primary-foreground' : 'bg-card hover:bg-accent'"
-          @click="switchAccount(String(g.key))"
-        >
-          {{ g.name || '未命名账号' }}
-          <span class="tabular-nums opacity-70">{{ formatNumber(g.total ?? 0) }}</span>
-        </button>
+      <PageErrorAlert :message="loadError" @retry="loadList" />
+
+      <div v-if="groups.length" class="relative">
+        <div class="no-scrollbar flex gap-2 overflow-x-auto pb-1 pr-6">
+          <button
+            v-for="g in groups"
+            :key="String(g.key)"
+            type="button"
+            class="flex shrink-0 items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors"
+            :class="String(g.key) === activeKey ? 'border-primary bg-primary text-primary-foreground' : 'bg-card hover:bg-accent'"
+            @click="switchAccount(String(g.key))"
+          >
+            {{ g.name || '未命名账号' }}
+            <span class="tabular-nums opacity-70">{{ formatNumber(g.total ?? 0) }}</span>
+          </button>
+        </div>
+        <div class="pointer-events-none absolute inset-y-0 right-0 w-8 bg-gradient-to-l from-background to-transparent" />
       </div>
 
-      <Card class="overflow-hidden">
-        <div class="flex flex-wrap items-center gap-2 border-b p-3">
-          <div class="relative min-w-40 flex-1 sm:max-w-72">
-            <SearchIcon class="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-            <Input v-model="keyword" placeholder="搜索博主名称或抖音号" class="h-9 pr-8 pl-8" />
-            <button v-if="keyword" type="button" class="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground" aria-label="清除搜索" @click="keyword = ''">
-              <XIcon class="size-4" />
-            </button>
+      <Card class="gap-0 overflow-hidden py-0">
+        <div class="space-y-2 border-b p-3">
+          <div class="flex flex-wrap items-center gap-2">
+            <SearchInput
+              v-model="keyword"
+              placeholder="搜索博主名称或抖音号"
+              class="min-w-0 flex-1 md:max-w-72"
+              @submit="submitSearch"
+            />
+            <Button
+              variant="outline"
+              size="sm"
+              class="shrink-0 md:hidden"
+              @click="mobileFilterOpen = !mobileFilterOpen"
+            >
+              <SlidersHorizontalIcon class="size-3.5" />
+              筛选
+              <Badge v-if="stateFilter !== 'all'" variant="secondary" class="ml-0.5 h-4 px-1 text-[10px]">
+                1
+              </Badge>
+              <ChevronDownIcon class="size-3.5 transition-transform" :class="mobileFilterOpen ? 'rotate-180' : ''" />
+            </Button>
+            <div class="hidden items-center gap-2 md:flex">
+              <SimpleSelect v-model="stateFilter" :options="stateOptions" class="w-32" placeholder="状态" />
+              <SimpleSelect v-model="pageSize" :options="pageSizeOptions" class="w-32" placeholder="每页条数" />
+              <Button v-if="hasFilter" variant="ghost" size="sm" @click="resetFilters">
+                重置
+              </Button>
+            </div>
+            <div class="ml-auto hidden text-xs text-muted-foreground md:block">
+              共 {{ formatNumber(total) }} 位博主
+            </div>
           </div>
-          <SimpleSelect v-model="stateFilter" :options="stateOptions" class="w-32" placeholder="状态" />
-          <SimpleSelect v-model="pageSize" :options="pageSizeOptions" class="hidden w-32 sm:flex" placeholder="每页条数" />
-          <Button v-if="hasFilter" variant="ghost" size="sm" @click="resetFilters">
-            重置
-          </Button>
-          <div class="ml-auto text-xs text-muted-foreground">
-            共 {{ formatNumber(total) }} 位博主
+
+          <div v-if="mobileFilterOpen" class="flex items-center gap-2 pt-1 md:hidden">
+            <SimpleSelect v-model="stateFilter" :options="stateOptions" class="flex-1" placeholder="状态" />
+            <Button v-if="hasFilter" variant="ghost" size="sm" @click="resetFilters">
+              重置
+            </Button>
           </div>
         </div>
 
@@ -475,13 +521,13 @@ onMounted(async () => {
                     </button>
                   </TableCell>
                   <TableCell>
-                    <Switch :model-value="!!f.downloadOriginalQuality" :aria-label="`${f.uperName} 原画下载`" @update:model-value="saveFollow(f, { downloadOriginalQuality: $event === true })" />
+                    <Switch :model-value="!!f.downloadOriginalQuality" :disabled="savingId === f.id" :aria-label="`${f.uperName} 原画下载`" @update:model-value="saveFollow(f, { downloadOriginalQuality: $event === true })" />
                   </TableCell>
                   <TableCell>
-                    <Switch :model-value="!!f.fullSync" :aria-label="`${f.uperName} 全量同步`" @update:model-value="saveFollow(f, { fullSync: $event === true })" />
+                    <Switch :model-value="!!f.fullSync" :disabled="savingId === f.id" :aria-label="`${f.uperName} 全量同步`" @update:model-value="saveFollow(f, { fullSync: $event === true })" />
                   </TableCell>
                   <TableCell>
-                    <Switch :model-value="!!f.openSync" :aria-label="`${f.uperName} 同步开关`" @update:model-value="saveFollow(f, { openSync: $event === true })" />
+                    <Switch :model-value="!!f.openSync" :disabled="savingId === f.id" :aria-label="`${f.uperName} 同步开关`" @update:model-value="saveFollow(f, { openSync: $event === true })" />
                   </TableCell>
                   <TableCell>
                     <div class="flex items-center gap-1">
@@ -535,7 +581,7 @@ onMounted(async () => {
             <div v-else-if="!displayRows.length" class="flex h-32 items-center justify-center text-sm text-muted-foreground">
               {{ hasFilter ? '没有符合条件的博主' : '该账号暂无关注博主' }}
             </div>
-            <div v-for="f in displayRows" v-else :key="f.id" class="flex min-w-0 flex-col gap-2.5 p-3.5">
+            <div v-for="f in displayRows" v-else :key="f.id" class="flex min-w-0 flex-col gap-2.5 overflow-hidden p-3.5">
               <div class="flex min-w-0 items-start gap-2.5">
                 <span class="flex size-10 shrink-0 items-center justify-center overflow-hidden rounded-full bg-primary/10 text-sm font-semibold text-primary">
                   <img v-if="f.uperAvatar" :src="f.uperAvatar" alt="" class="size-full object-cover" loading="lazy" @error="($event.target as HTMLImageElement).style.display = 'none'">
@@ -550,7 +596,7 @@ onMounted(async () => {
                     {{ f.signature || '暂无签名' }}
                   </div>
                 </div>
-                <Switch :model-value="!!f.openSync" :aria-label="`${f.uperName} 同步开关`" @update:model-value="saveFollow(f, { openSync: $event === true })" />
+                <Switch :model-value="!!f.openSync" :disabled="savingId === f.id" :aria-label="`${f.uperName} 同步开关`" @update:model-value="saveFollow(f, { openSync: $event === true })" />
                 <DropdownMenu>
                   <DropdownMenuTrigger as-child>
                     <Button variant="ghost" size="icon-sm" aria-label="更多操作">
@@ -586,23 +632,20 @@ onMounted(async () => {
                   <BellOffIcon v-else class="size-3.5 opacity-50" />
                   {{ f.liveEmailNotificationEnabled ? '开播提醒已开' : '开播提醒已关' }}
                 </button>
-                <span class="flex items-center gap-1.5">原画 <Switch :model-value="!!f.downloadOriginalQuality" :aria-label="`${f.uperName} 原画下载`" @update:model-value="saveFollow(f, { downloadOriginalQuality: $event === true })" /></span>
-                <span class="flex items-center gap-1.5">全量 <Switch :model-value="!!f.fullSync" :aria-label="`${f.uperName} 全量同步`" @update:model-value="saveFollow(f, { fullSync: $event === true })" /></span>
+                <span class="flex items-center gap-1.5">原画 <Switch :model-value="!!f.downloadOriginalQuality" :disabled="savingId === f.id" :aria-label="`${f.uperName} 原画下载`" @update:model-value="saveFollow(f, { downloadOriginalQuality: $event === true })" /></span>
+                <span class="flex items-center gap-1.5">全量 <Switch :model-value="!!f.fullSync" :disabled="savingId === f.id" :aria-label="`${f.uperName} 全量同步`" @update:model-value="saveFollow(f, { fullSync: $event === true })" /></span>
               </div>
             </div>
           </div>
 
-          <div v-if="!loading && total > 0" class="flex flex-wrap items-center justify-between gap-2 border-t px-3 py-2.5 text-xs text-muted-foreground">
-            <span>共 {{ formatNumber(total) }} 位博主<template v-if="totalPages > 1">，第 {{ pageIndex }} / {{ totalPages }} 页</template></span>
-            <div v-if="totalPages > 1" class="flex items-center gap-1.5">
-              <Button variant="outline" size="sm" :disabled="pageIndex <= 1" @click="pageIndex--">
-                上一页
-              </Button>
-              <Button variant="outline" size="sm" :disabled="pageIndex >= totalPages" @click="pageIndex++">
-                下一页
-              </Button>
-            </div>
-          </div>
+          <PaginationBar
+            v-if="!loading"
+            :page="pageIndex"
+            :total-pages="totalPages"
+            :total="total"
+            unit="位博主"
+            @update:page="pageIndex = $event"
+          />
         </template>
       </Card>
     </div>
@@ -634,7 +677,7 @@ onMounted(async () => {
       <DialogContent class="flex max-h-[88vh] flex-col sm:max-w-lg">
         <DialogHeader class="shrink-0">
           <DialogTitle>新增非关注博主</DialogTitle>
-          <DialogDescription>添加后按设定的保存目录同步该博主的作品，UCID 与 SecUid 可在抖音主页链接或抓包中获取。</DialogDescription>
+          <DialogDescription>添加后按设定的保存目录同步该博主的作品，UID 与 SecUid 可在抖音主页链接或抓包中获取。</DialogDescription>
         </DialogHeader>
         <div class="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1">
           <div class="grid gap-2 sm:grid-cols-2">

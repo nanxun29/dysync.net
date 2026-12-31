@@ -6,7 +6,7 @@ import type { SidebarData, Team, User } from '../types'
 
 const user: User = {
   name: '管理员',
-  email: 'dy2026',
+  email: '管理后台',
   avatar: '/logo.svg',
 }
 

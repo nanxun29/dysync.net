@@ -75,15 +75,13 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
       - name: Install dependencies
         working-directory: app
-        run: npx --yes pnpm@10.15.0 install --frozen-lockfile
-      - name: Build and mobile contracts
+        run: npx --yes pnpm@11.28.11 install --frozen-lockfile
+      - name: Lint, test and build
         working-directory: app
-        run: |
-          npm run build
-          node --test tests/mobile-contract.test.mjs
+        run: npx --yes pnpm@11.28.11 check
 
   database-migration:
     runs-on: ubuntu-latest

@@ -9,7 +9,8 @@ function handleError(error: Error) {
     return
 
   const message = error instanceof FetchError ? error.data?.message || error.statusText : error.message
-  toast.error(typeof message === 'string' && message ? message : 'Request failed')
+  const text = typeof message === 'string' && message ? message.replace(/[。.]$/, '') : '请求失败'
+  toast.error(text)
 }
 
 const queryClient = new QueryClient({

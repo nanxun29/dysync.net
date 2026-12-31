@@ -139,7 +139,8 @@ export function useSidebarNavigation(navMain: Readonly<NavGroup[]>) {
   function isMenuItemActive(item: NavSubItem): boolean {
     const currentPath = route.path
     if (item.url) {
-      return currentPath === item.url
+      const cleanUrl = item.url.split('?')[0]
+      return currentPath === cleanUrl || (cleanUrl !== '/' && currentPath.startsWith(`${cleanUrl}/`))
     }
     if (item.items) {
       return item.items.some(subItem => isMenuItemActive(subItem as NavItem))

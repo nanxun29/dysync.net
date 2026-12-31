@@ -12,6 +12,7 @@ import {
   DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { useColorModeConfig } from '@/composables/use-color-mode-config'
 
 const { colorMode, options, activeIcon, setColorMode } = useColorModeConfig()
@@ -25,17 +26,25 @@ function handleModeChange(value: AcceptableValue) {
 
 <template>
   <DropdownMenu>
-    <DropdownMenuTrigger as-child>
-      <Button
-        variant="outline"
-        size="icon-sm"
-        :aria-label="t('theme.toggleTheme')"
-        :title="t('theme.toggleTheme')"
-      >
-        <component :is="activeIcon" />
-        <span class="sr-only">{{ t('theme.toggleTheme') }}</span>
-      </Button>
-    </DropdownMenuTrigger>
+    <TooltipProvider>
+      <Tooltip>
+        <TooltipTrigger as-child>
+          <DropdownMenuTrigger as-child>
+            <Button
+              variant="outline"
+              size="icon-sm"
+              :aria-label="t('theme.toggleTheme')"
+            >
+              <component :is="activeIcon" />
+              <span class="sr-only">{{ t('theme.toggleTheme') }}</span>
+            </Button>
+          </DropdownMenuTrigger>
+        </TooltipTrigger>
+        <TooltipContent>
+          {{ t('theme.toggleTheme') }}
+        </TooltipContent>
+      </Tooltip>
+    </TooltipProvider>
     <DropdownMenuContent align="end">
       <DropdownMenuRadioGroup :model-value="colorMode" @update:model-value="handleModeChange">
         <DropdownMenuRadioItem

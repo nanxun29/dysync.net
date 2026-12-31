@@ -154,7 +154,7 @@ jobs:
       - uses: actions/setup-node@v4
         if: steps.reuse.outputs.reused != 'true'
         with:
-          node-version: 20
+          node-version: 22
       - uses: actions/setup-dotnet@v4
         if: steps.reuse.outputs.reused != 'true'
         with:
@@ -164,7 +164,7 @@ jobs:
       - name: Build FPK amd64
         if: steps.reuse.outputs.reused != 'true'
         run: |
-          npx --yes pnpm@10.15.0 --dir app install --frozen-lockfile
+          npx --yes pnpm@11.28.11 --dir app install --frozen-lockfile
           bash scripts/build-fnos-package.sh artifacts
       - name: Verify and start FPK
         env:

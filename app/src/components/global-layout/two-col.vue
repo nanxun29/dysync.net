@@ -8,11 +8,11 @@ import { cn } from '@/lib/utils'
       `grid grid-cols-1 lg:grid-cols-[200px_1fr] gap-4 w-full`,
     )"
   >
-    <aside>
+    <aside class="min-w-0">
       <slot name="aside" />
     </aside>
 
-    <section>
+    <section class="min-w-0">
       <slot name="default" />
     </section>
   </div>

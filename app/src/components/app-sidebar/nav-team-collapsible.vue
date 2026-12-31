@@ -26,18 +26,24 @@ function translateTitle(title: string) {
   return te(title) ? t(title) : title
 }
 
+function matchesPath(pathname: string, url?: string): boolean {
+  if (!url)
+    return false
+  const cleanUrl = url.split('?')[0]
+  return pathname === cleanUrl || (cleanUrl !== '/' && pathname.startsWith(`${cleanUrl}/`))
+}
+
 function isCollapsed(menu: NavItem): boolean {
-  if (menu.url === initialPath)
+  if (matchesPath(initialPath, menu.url))
     return true
-  return !!menu.items?.some(item => item.url === initialPath)
+  return !!menu.items?.some(item => matchesPath(initialPath, item.url))
 }
 
 function isActive(menu: NavItem): boolean {
   const pathname = route.path
-  if (menu.url) {
-    return pathname === menu.url
-  }
-  return !!menu.items?.some(item => item.url === pathname)
+  if (menu.url)
+    return matchesPath(pathname, menu.url)
+  return !!menu.items?.some(item => matchesPath(pathname, item.url))
 }
 </script>
 

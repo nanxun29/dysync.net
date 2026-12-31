@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import { LogOutIcon, SettingsIcon, UserRoundCogIcon } from '@lucide/vue'
-import { computed } from 'vue'
+import { Loader2Icon, LogOutIcon, SettingsIcon, ShieldCheckIcon } from '@lucide/vue'
+import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 
 import type { User } from '@/components/app-sidebar/types'
 
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -36,11 +37,27 @@ const { logout } = useAuth()
 const authStore = useAuthStore()
 const router = useRouter()
 
+const logoutDialogOpen = ref(false)
+const loggingOut = ref(false)
+
 const displayName = computed(() => authStore.userName || user.name)
 const userInitials = computed(() => {
   const name = displayName.value.trim()
   return name ? name.slice(0, 1).toUpperCase() : '云'
 })
+
+async function confirmLogout() {
+  if (loggingOut.value)
+    return
+  loggingOut.value = true
+  try {
+    await logout()
+    logoutDialogOpen.value = false
+  }
+  finally {
+    loggingOut.value = false
+  }
+}
 </script>
 
 <template>
@@ -76,7 +93,7 @@ const userInitials = computed(() => {
               {{ userInitials }}
             </AvatarFallback>
           </Avatar>
-          <div class="grid flex-1 text-sm leading-tight text-left">
+          <div class="grid flex-1 text-left text-sm leading-tight">
             <span class="truncate font-semibold">{{ displayName }}</span>
             <span class="truncate text-xs text-muted-foreground">{{ user.email }}</span>
           </div>
@@ -86,20 +103,40 @@ const userInitials = computed(() => {
       <DropdownMenuSeparator />
       <DropdownMenuGroup>
         <DropdownMenuItem @click="router.push('/settings')">
-          <UserRoundCogIcon />
+          <SettingsIcon />
           系统配置
         </DropdownMenuItem>
         <DropdownMenuItem @click="router.push('/cookies')">
-          <SettingsIcon />
+          <ShieldCheckIcon />
           抖音授权
         </DropdownMenuItem>
       </DropdownMenuGroup>
 
       <DropdownMenuSeparator />
-      <DropdownMenuItem @click="logout">
+      <DropdownMenuItem variant="destructive" @click="logoutDialogOpen = true">
         <LogOutIcon />
         退出登录
       </DropdownMenuItem>
     </DropdownMenuContent>
   </DropdownMenu>
+
+  <Dialog v-model:open="logoutDialogOpen">
+    <DialogContent class="sm:max-w-md">
+      <DialogHeader>
+        <DialogTitle>确认退出登录？</DialogTitle>
+        <DialogDescription>
+          退出后需要重新输入管理员账号密码才能继续访问后台
+        </DialogDescription>
+      </DialogHeader>
+      <DialogFooter>
+        <Button variant="outline" :disabled="loggingOut" @click="logoutDialogOpen = false">
+          取消
+        </Button>
+        <Button variant="destructive" :disabled="loggingOut" @click="confirmLogout">
+          <Loader2Icon v-if="loggingOut" class="animate-spin" />
+          退出登录
+        </Button>
+      </DialogFooter>
+    </DialogContent>
+  </Dialog>
 </template>

@@ -42,8 +42,8 @@ const { isMobile, state, openMobile, setOpenMobile } = useSidebar()
       }"
     >
       <SheetHeader class="sr-only">
-        <SheetTitle>Sidebar</SheetTitle>
-        <SheetDescription>Displays the mobile sidebar.</SheetDescription>
+        <SheetTitle>导航侧栏</SheetTitle>
+        <SheetDescription>显示移动端导航菜单</SheetDescription>
       </SheetHeader>
       <div class="flex h-full w-full flex-col">
         <slot />

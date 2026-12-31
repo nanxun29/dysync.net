@@ -2,6 +2,7 @@
 import { CheckCircle2Icon, CircleAlertIcon, Loader2Icon, QrCodeIcon, RefreshCwIcon } from '@lucide/vue'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 
+import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
@@ -359,12 +360,14 @@ onBeforeUnmount(stop)
       <div class="min-h-0 flex-1 overflow-y-auto px-5 py-5">
         <!-- 失败状态 -->
         <div v-if="state === 'failed' || state === 'canceled'" class="flex flex-col items-center gap-3 py-2 text-center">
-          <div class="flex w-full items-start gap-2 rounded-md border border-destructive/30 border-l-[3px] bg-card px-3 py-2.5 text-left text-xs break-words text-destructive">
-            <CircleAlertIcon class="mt-0.5 size-4 shrink-0" />
-            <span class="min-w-0 flex-1">{{ displayStatus }}</span>
-          </div>
+          <Alert variant="destructive" class="w-full text-left">
+            <CircleAlertIcon />
+            <AlertDescription class="break-words">
+              {{ displayStatus }}
+            </AlertDescription>
+          </Alert>
           <p class="text-xs leading-relaxed text-muted-foreground">
-            也可以关闭此窗口，在新增授权里手动粘贴 Cookie。
+            也可以关闭此窗口，在新增授权里手动粘贴 Cookie
           </p>
           <Button size="sm" @click="start">
             <RefreshCwIcon />重新获取二维码

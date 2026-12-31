@@ -1,16 +1,19 @@
 <script setup lang="ts">
-import { CheckIcon, CircleAlertIcon, Loader2Icon, MoreHorizontalIcon, PencilIcon, PlusIcon, PowerIcon, QrCodeIcon, RefreshCwIcon, ShieldCheckIcon, Trash2Icon, XIcon } from '@lucide/vue'
+import { CheckIcon, CircleAlertIcon, CopyIcon, Loader2Icon, MoreHorizontalIcon, PencilIcon, PlusIcon, PowerIcon, QrCodeIcon, RefreshCwIcon, ShieldCheckIcon, Trash2Icon, XIcon } from '@lucide/vue'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { toast } from 'vue-sonner'
 
+import PageErrorAlert from '@/components/dysync/page-error-alert.vue'
 import StatusBadge from '@/components/dysync/status-badge.vue'
 import { BasicPage } from '@/components/global-layout'
+import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
@@ -33,10 +36,14 @@ const FEATURES = [
 ] as const
 
 const loading = ref(false)
+const loadError = ref('')
 const saving = ref(false)
+const togglingId = ref('')
+const copiedSecId = ref('')
 const records = ref<any[]>([])
 const total = ref(0)
-const expiredCount = computed(() => records.value.filter(r => Number(r.status) === 1 && (r.sourceRequiresAuthorization || r.statusMsg?.includes('过期') || r.statusMsg?.includes('失效'))).length)
+const expiredRecords = computed(() => records.value.filter(r => Number(r.status) === 1 && (r.sourceRequiresAuthorization || r.statusMsg?.includes('过期') || r.statusMsg?.includes('失效'))))
+const expiredCount = computed(() => expiredRecords.value.length)
 
 const formOpen = ref(false)
 const editing = ref<any>(null)
@@ -56,16 +63,17 @@ const form = reactive({
   downSeries: false,
 })
 
-const confirm = reactive<{ open: boolean, title: string, description: string, confirmText: string, loading: boolean, action: null | (() => Promise<void>) }>({
+const confirm = reactive<{ open: boolean, title: string, description: string, confirmText: string, destructive: boolean, loading: boolean, action: null | (() => Promise<void>) }>({
   open: false,
   title: '',
   description: '',
   confirmText: '确认',
+  destructive: true,
   loading: false,
   action: null,
 })
-function askConfirm(opts: { title: string, description: string, confirmText?: string, action: () => Promise<void> }) {
-  Object.assign(confirm, { open: true, title: opts.title, description: opts.description, confirmText: opts.confirmText || '确认', action: opts.action })
+function askConfirm(opts: { title: string, description: string, confirmText?: string, destructive?: boolean, action: () => Promise<void> }) {
+  Object.assign(confirm, { open: true, title: opts.title, description: opts.description, confirmText: opts.confirmText || '确认', destructive: opts.destructive ?? true, action: opts.action })
 }
 async function runConfirm() {
   if (confirm.loading || !confirm.action)
@@ -85,13 +93,14 @@ async function runConfirm() {
 
 async function load() {
   loading.value = true
+  loadError.value = ''
   try {
     const res = await cookieApi.paged(1, 50)
     records.value = Array.isArray(res?.data) ? res.data : []
     total.value = Number(res?.total || records.value.length)
   }
   catch (err) {
-    toast.error(errorMessage(err, '加载授权列表失败'))
+    loadError.value = errorMessage(err, '加载授权列表失败')
     records.value = []
   }
   finally {
@@ -178,8 +187,10 @@ async function submitForm() {
     saving.value = false
   }
 }
-async function toggleStatus(r: any) {
-  const next = Number(r.status) === 1 ? 0 : 1
+async function performToggleStatus(r: any, next: number) {
+  if (togglingId.value)
+    return
+  togglingId.value = r.id
   const prev = r.status
   r.status = next
   try {
@@ -191,12 +202,30 @@ async function toggleStatus(r: any) {
     r.status = prev
     toast.error(errorMessage(err, '切换状态失败'))
   }
+  finally {
+    togglingId.value = ''
+  }
+}
+function toggleStatus(r: any) {
+  const next = Number(r.status) === 1 ? 0 : 1
+  if (next === 0) {
+    askConfirm({
+      title: '停用授权',
+      description: `停用后账号「${r.userName || '未命名账号'}」将暂停自动同步，已同步的作品不受影响。`,
+      confirmText: '确认停用',
+      destructive: true,
+      action: () => performToggleStatus(r, 0),
+    })
+    return
+  }
+  void performToggleStatus(r, 1)
 }
 function removeCookie(r: any) {
   askConfirm({
     title: '删除授权',
     description: `确定要删除授权「${r.userName || '未命名账号'}」吗？该账号已同步的作品记录会保留，但不再自动同步。`,
     confirmText: '删除授权',
+    destructive: true,
     action: async () => {
       await cookieApi.remove(r.id)
       toast.success('已删除授权')
@@ -206,7 +235,12 @@ function removeCookie(r: any) {
 }
 function copySec(sec: string) {
   navigator.clipboard?.writeText(sec)
+  copiedSecId.value = sec
   toast.success('已复制用户标识')
+  setTimeout(() => {
+    if (copiedSecId.value === sec)
+      copiedSecId.value = ''
+  }, 1500)
 }
 const qrOpen = ref(false)
 const qrContext = ref<'update' | 'create' | 'fill'>('update')
@@ -299,12 +333,32 @@ onMounted(load)
 </script>
 
 <template>
-  <BasicPage title="抖音授权" sticky>
+  <BasicPage title="抖音授权">
+    <template #status>
+      <Popover v-if="expiredCount > 0">
+        <PopoverTrigger as-child>
+          <button
+            type="button"
+            class="inline-flex h-6 items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-500/10 px-2.5 text-xs font-medium text-amber-700 transition-colors hover:bg-amber-500/20 dark:text-amber-300"
+          >
+            <CircleAlertIcon class="size-3.5 shrink-0" />
+            {{ expiredCount }} 项待处理
+          </button>
+        </PopoverTrigger>
+        <PopoverContent align="start" class="w-72 space-y-2 p-3 text-xs">
+          <div class="font-medium text-foreground">
+            以下授权凭证需要更新
+          </div>
+          <ul class="space-y-1.5 text-muted-foreground">
+            <li v-for="item in expiredRecords" :key="item.id" class="flex items-start justify-between gap-2">
+              <span class="truncate font-medium text-foreground">{{ item.userName || '未命名账号' }}</span>
+              <span class="shrink-0 text-amber-600 dark:text-amber-400">{{ statusInfo(item).text }}</span>
+            </li>
+          </ul>
+        </PopoverContent>
+      </Popover>
+    </template>
     <template #actions>
-      <div v-if="expiredCount > 0" class="mr-1 flex items-center gap-1.5 rounded-full bg-amber-500/15 px-2.5 py-1 text-xs font-medium text-amber-700 dark:text-amber-300">
-        <CircleAlertIcon class="size-3.5" />
-        {{ expiredCount }} 项待处理
-      </div>
       <Button variant="outline" size="sm" aria-label="刷新" :disabled="loading" @click="load">
         <RefreshCwIcon :class="loading ? 'animate-spin' : ''" /><span class="hidden sm:inline">刷新</span>
       </Button>
@@ -317,6 +371,8 @@ onMounted(load)
     </template>
 
     <div class="space-y-4">
+      <PageErrorAlert :message="loadError" @retry="load" />
+
       <div v-if="loading && !records.length" class="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
         <Skeleton v-for="i in 3" :key="i" class="h-72 w-full rounded-xl" />
       </div>
@@ -335,14 +391,14 @@ onMounted(load)
       </Card>
 
       <div v-else class="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-        <Card v-for="r in records" :key="r.id" class="flex min-w-0 flex-col overflow-hidden" :class="Number(r.status) !== 1 ? 'opacity-85' : ''">
+        <Card v-for="r in records" :key="r.id" class="flex min-w-0 flex-col gap-0 overflow-hidden py-0" :class="Number(r.status) !== 1 ? 'opacity-85' : ''">
           <div class="flex items-start gap-3 p-4 pb-3">
             <span class="flex size-12 shrink-0 items-center justify-center rounded-full bg-primary/10 text-lg font-semibold text-primary">
               {{ (r.userName || '抖').slice(0, 1) }}
             </span>
             <div class="min-w-0 flex-1">
               <div class="flex flex-wrap items-center gap-1.5 text-[15px] font-semibold">
-                {{ r.userName || '未命名账号' }}
+                <span class="truncate">{{ r.userName || '未命名账号' }}</span>
                 <StatusBadge :tone="statusInfo(r).tone" :dot="statusInfo(r).tone !== 'neutral'">
                   {{ statusInfo(r).text }}
                 </StatusBadge>
@@ -351,7 +407,7 @@ onMounted(load)
                 {{ r.statusMsg || (Number(r.status) === 1 ? '授权已启用，等待下次同步' : '授权已停用') }}
               </div>
             </div>
-            <Switch :model-value="Number(r.status) === 1" :aria-label="`启用授权 ${r.userName}`" @update:model-value="toggleStatus(r)" />
+            <Switch :model-value="Number(r.status) === 1" :disabled="togglingId === r.id" :aria-label="`启用授权 ${r.userName}`" @update:model-value="toggleStatus(r)" />
           </div>
           <div class="flex-1 px-4">
             <dl class="text-xs">
@@ -359,10 +415,11 @@ onMounted(load)
                 <dt class="shrink-0 text-muted-foreground">
                   用户标识
                 </dt>
-                <dd class="flex min-w-0 items-center gap-1 truncate">
+                <dd class="flex min-w-0 items-center gap-1.5">
                   <span class="truncate font-mono">{{ r.secUserId || '--' }}</span>
-                  <button v-if="r.secUserId" type="button" class="shrink-0 text-muted-foreground hover:text-foreground" aria-label="复制用户标识" @click="copySec(r.secUserId)">
-                    <CheckIcon class="size-3.5" />
+                  <button v-if="r.secUserId" type="button" class="shrink-0 text-muted-foreground transition-colors hover:text-foreground" aria-label="复制用户标识" @click="copySec(r.secUserId)">
+                    <CheckIcon v-if="copiedSecId === r.secUserId" class="size-3.5 text-emerald-600 dark:text-emerald-400" />
+                    <CopyIcon v-else class="size-3.5" />
                   </button>
                 </dd>
               </div>
@@ -370,7 +427,7 @@ onMounted(load)
                 <dt class="shrink-0 text-muted-foreground">
                   收藏目录
                 </dt>
-                <dd class="truncate font-mono">
+                <dd class="min-w-0 truncate font-mono">
                   {{ r.savePath || r.webDavCollectPath || '--' }}
                 </dd>
               </div>
@@ -378,7 +435,7 @@ onMounted(load)
                 <dt class="shrink-0 text-muted-foreground">
                   喜欢目录
                 </dt>
-                <dd class="truncate font-mono">
+                <dd class="min-w-0 truncate font-mono">
                   {{ r.favSavePath || r.webDavFavoritePath || '--' }}
                 </dd>
               </div>
@@ -386,7 +443,7 @@ onMounted(load)
                 <dt class="shrink-0 text-muted-foreground">
                   博主目录
                 </dt>
-                <dd class="truncate font-mono">
+                <dd class="min-w-0 truncate font-mono">
                   {{ r.upSavePath || r.webDavFollowPath || '--' }}
                 </dd>
               </div>
@@ -395,7 +452,7 @@ onMounted(load)
               <StatusBadge
                 v-for="feat in FEATURES"
                 :key="feat.key"
-                :tone="r[feat.key] ? 'outline' : 'outline'"
+                tone="outline"
                 :class="r[feat.key] ? 'text-foreground' : 'opacity-45 line-through'"
               >
                 <CheckIcon v-if="r[feat.key]" class="size-3" />
@@ -524,7 +581,7 @@ onMounted(load)
             取消
           </Button>
           <Button :disabled="saving" @click="submitForm">
-            <RefreshCwIcon v-if="saving" class="animate-spin" />保存授权
+            <Loader2Icon v-if="saving" class="animate-spin" />保存授权
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -545,10 +602,12 @@ onMounted(load)
           </DialogDescription>
         </DialogHeader>
         <div class="min-h-0 flex-1 space-y-3 overflow-y-auto text-sm">
-          <div class="flex items-start gap-2 rounded-md border border-amber-500/40 border-l-[3px] bg-card px-3 py-2.5 text-xs break-words text-amber-700 dark:text-amber-300">
-            <CircleAlertIcon class="mt-0.5 size-4 shrink-0" />
-            <span class="min-w-0 flex-1">请确认这是要更新的账号。确认后会先校验 Cookie，再写入该账号。</span>
-          </div>
+          <Alert variant="warning">
+            <CircleAlertIcon />
+            <AlertDescription class="text-xs break-words text-foreground/90">
+              请确认这是要更新的账号。确认后会先校验 Cookie，再写入该账号。
+            </AlertDescription>
+          </Alert>
           <div v-if="qrResult?.nickname || qrResult?.secUserId" class="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
             <span v-if="qrResult?.nickname">扫码账号：<span class="font-medium text-foreground">{{ qrResult.nickname }}</span></span>
             <span v-if="qrResult?.secUserId" class="min-w-0 break-all">用户标识：<span class="font-mono">{{ qrResult.secUserId }}</span></span>
@@ -579,8 +638,8 @@ onMounted(load)
           <Button variant="outline" :disabled="confirm.loading" @click="confirm.open = false">
             取消
           </Button>
-          <Button variant="destructive" :disabled="confirm.loading" @click="runConfirm">
-            <RefreshCwIcon v-if="confirm.loading" class="animate-spin" />{{ confirm.confirmText }}
+          <Button :variant="confirm.destructive ? 'destructive' : 'default'" :disabled="confirm.loading" @click="runConfirm">
+            <Loader2Icon v-if="confirm.loading" class="animate-spin" />{{ confirm.confirmText }}
           </Button>
         </DialogFooter>
       </DialogContent>

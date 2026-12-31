@@ -13,12 +13,15 @@ defineProps<LayoutHeaderProps>()
       :description="description"
       :sticky="sticky"
     >
+      <template #status>
+        <slot name="status" />
+      </template>
       <template #actions>
         <slot name="actions" />
       </template>
     </BasicHeader>
 
-    <div class="py-4">
+    <div class="pt-3 pb-2">
       <slot />
     </div>
   </div>

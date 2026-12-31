@@ -30,7 +30,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <Toaster />
+  <Toaster close-button :duration="4000" />
 
   <Suspense>
     <RouterView v-slot="{ Component }">

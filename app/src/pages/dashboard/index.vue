@@ -1,13 +1,15 @@
 <script setup lang="ts">
-import { ActivityIcon, AlertTriangleIcon, FilmIcon, HardDriveIcon, RefreshCwIcon, UsersIcon } from '@lucide/vue'
+import { ActivityIcon, AlertTriangleIcon, FilmIcon, HardDriveIcon, Loader2Icon, RefreshCwIcon, UsersIcon } from '@lucide/vue'
 import { computed, onMounted, ref } from 'vue'
 import { toast } from 'vue-sonner'
 
+import PageErrorAlert from '@/components/dysync/page-error-alert.vue'
 import SimpleSelect from '@/components/dysync/simple-select.vue'
 import { BasicPage } from '@/components/global-layout'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Skeleton } from '@/components/ui/skeleton'
 import { errorMessage } from '@/lib/api-client'
 import { formatDateTime, formatFileSizeGiBText, formatNumber, videoTypeLabel } from '@/lib/format'
@@ -164,8 +166,33 @@ onMounted(load)
 </script>
 
 <template>
-  <BasicPage title="数据看板" sticky>
+  <BasicPage title="数据看板">
+    <template #status>
+      <Popover v-if="!statsReady">
+        <PopoverTrigger as-child>
+          <button
+            type="button"
+            class="inline-flex h-6 items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-500/10 px-2.5 text-xs font-medium text-amber-700 transition-colors hover:bg-amber-500/20 dark:text-amber-300"
+          >
+            <AlertTriangleIcon class="size-3.5 shrink-0" />
+            统计未就绪
+          </button>
+        </PopoverTrigger>
+        <PopoverContent align="start" class="w-72 space-y-2 p-3 text-xs">
+          <div class="font-medium text-foreground">
+            视频统计尚未初始化
+          </div>
+          <p class="leading-relaxed text-muted-foreground">
+            当前看板数据可能不准确，点击页头「重建统计」可重新扫描全部作品并刷新统计结果。
+          </p>
+        </PopoverContent>
+      </Popover>
+    </template>
     <template #actions>
+      <Button v-if="!statsReady" size="sm" variant="outline" :disabled="rebuilding" @click="rebuildStatistics">
+        <Loader2Icon v-if="rebuilding" class="animate-spin" />
+        重建统计
+      </Button>
       <SimpleSelect v-model="range" :options="rangeOptions" class="w-28" @change="changeRange" />
       <Button variant="outline" size="sm" :disabled="loading" @click="load">
         <RefreshCwIcon :class="loading ? 'animate-spin' : ''" />
@@ -174,22 +201,7 @@ onMounted(load)
     </template>
 
     <div class="space-y-4">
-      <div v-if="!statsReady" class="flex flex-wrap items-center gap-3 rounded-lg border border-amber-500/40 bg-amber-500/8 px-4 py-3 text-sm">
-        <AlertTriangleIcon class="size-4 text-amber-600" />
-        <span class="flex-1">视频统计尚未初始化，看板数据可能不准确。</span>
-        <Button size="sm" variant="outline" :disabled="rebuilding" @click="rebuildStatistics">
-          <RefreshCwIcon v-if="rebuilding" class="animate-spin" />
-          重建统计
-        </Button>
-      </div>
-
-      <div v-if="loadError" class="flex flex-wrap items-center gap-3 rounded-lg border border-destructive/40 bg-destructive/5 px-4 py-3 text-sm text-destructive">
-        <AlertTriangleIcon class="size-4" />
-        <span class="flex-1">{{ loadError }}</span>
-        <Button size="sm" variant="outline" @click="load">
-          重试
-        </Button>
-      </div>
+      <PageErrorAlert :message="loadError" @retry="load" />
 
       <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <Card v-for="kpi in kpis" :key="kpi.label">
