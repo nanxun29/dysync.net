@@ -89,7 +89,7 @@ export const cookieApi = {
   qrStart: () => apiPost<any>('/config/qr/start'),
   qrStatus: (id: string, v = 0) => apiGet<any>('/config/qr/status', { id, v }),
   qrCancel: (id: string) => apiPost<any>(`/config/qr/cancel?id=${encodeURIComponent(id)}`, {}),
-  qrScreenshot: (id: string) => apiGet<{ image: string }>('/config/qr/screenshot', { id }),
+  qrScreenshot: (id: string) => request<{ image: string }>('/config/qr/screenshot', { query: { id }, cache: 'no-store' }),
   qrAction: (id: string, action: Record<string, any>) =>
     request<void>('/config/qr/action', { method: 'POST', query: { id }, body: action, timeout: 15000 }),
   fastResetCookie: (payload: { id: string, cookie: string }) => apiPost<any>('/config/FastResetCookie', payload),

@@ -60,6 +60,7 @@ const inputText = ref('')
 const screenLoading = ref(false)
 const screenImg = ref<HTMLImageElement | null>(null)
 const actionError = ref('')
+const clickStatus = ref('')
 const sendingText = ref(false)
 
 let pollTimer: ReturnType<typeof setTimeout> | undefined
@@ -69,6 +70,7 @@ let lastInteractAt = 0
 let lastMoveAt = 0
 let lastWheelAt = 0
 let pointer: { id: number, x: number, y: number, point: { x: number, y: number }, dragging: boolean } | undefined
+let lastGestureEnd = -Infinity
 // 后端提示需要在页面上操作时自动切到浏览器画面，只切一次，之后尊重用户自己的选择
 let autoSwitched = false
 // 操作必须按顺序送达（按下、移动、松开），用一条 Promise 链串起来
@@ -131,6 +133,8 @@ function start() {
   autoSwitched = false
   pointer = undefined
   actionError.value = ''
+  clickStatus.value = ''
+  lastGestureEnd = -Infinity
   sendingText.value = false
   lastInteractAt = 0
   actionChain = Promise.resolve()
@@ -222,8 +226,11 @@ function loadScreen(seq: number) {
   screenLoading.value = true
   cookieApi.qrScreenshot(sessionId.value)
     .then((res) => {
-      if (seq === runSeq && res?.image)
+      if (seq === runSeq && res?.image && !pointer) {
         screenImage.value = res.image
+        if (clickStatus.value === '点击已发送，正在刷新画面…')
+          clickStatus.value = '浏览器已收到点击'
+      }
     })
     .catch(() => {})
     .then(() => {
@@ -244,18 +251,30 @@ function sendAction(action: BrowserAction): Promise<boolean> {
   if (!id)
     return Promise.resolve(false)
   lastInteractAt = Date.now()
+  if (action.type === 'click')
+    clickStatus.value = '正在转发点击…'
   const result = actionChain.then(async () => {
     if (seq !== runSeq)
       return false
     try {
       await cookieApi.qrAction(id, { ...action })
-      if (seq === runSeq)
+      if (seq === runSeq) {
         actionError.value = ''
+        if (action.type === 'click') {
+          clickStatus.value = '点击已发送，正在刷新画面…'
+          if (screenTimer)
+            clearTimeout(screenTimer)
+          loadScreen(seq)
+        }
+      }
       return true
     }
     catch (err) {
-      if (seq === runSeq)
+      if (seq === runSeq) {
+        if (action.type === 'click')
+          clickStatus.value = ''
         actionError.value = errorMessage(err, '浏览器未收到操作，请再试一次')
+      }
       return false
     }
   })
@@ -266,14 +285,14 @@ function sendAction(action: BrowserAction): Promise<boolean> {
 // 把鼠标在图片上的位置换算成页面坐标（截图像素与页面坐标一致）
 function toPagePoint(e: MouseEvent) {
   const img = screenImg.value
-  if (!img || !img.naturalWidth)
+  if (!img)
     return null
   const rect = img.getBoundingClientRect()
   if (!rect.width || !rect.height)
     return null
   return {
-    x: Math.round(((e.clientX - rect.left) / rect.width) * img.naturalWidth),
-    y: Math.round(((e.clientY - rect.top) / rect.height) * img.naturalHeight),
+    x: Math.round(((e.clientX - rect.left) / rect.width) * 1280),
+    y: Math.round(((e.clientY - rect.top) / rect.height) * 900),
   }
 }
 
@@ -314,10 +333,21 @@ function finishPointer(e: PointerEvent, canceled = false) {
   if (!active || active.id !== e.pointerId)
     return
   pointer = undefined
+  if (active.dragging || !canceled)
+    lastGestureEnd = performance.now()
   const point = toPagePoint(e) ?? active.point
   if (active.dragging)
     void sendAction({ type: 'up', ...point })
   else if (!canceled)
+    void sendAction({ type: 'click', ...point })
+}
+
+function onImageClick(e: MouseEvent) {
+  // 某些触屏容器只转发 click。完整的指针手势已经发过操作，避免触发两次。
+  if (pointer || performance.now() - lastGestureEnd < 500)
+    return
+  const point = toPagePoint(e)
+  if (point)
     void sendAction({ type: 'click', ...point })
 }
 
@@ -423,13 +453,16 @@ onBeforeUnmount(stop)
                 ref="screenImg"
                 :src="screenImage"
                 alt="扫码浏览器画面"
-                class="block max-h-[56vh] w-auto max-w-full cursor-pointer touch-none select-none"
+                width="1280"
+                height="900"
+                class="block aspect-[1280/900] h-auto w-[min(100%,79.64vh)] cursor-pointer touch-none select-none"
                 draggable="false"
                 @pointerdown.prevent="onPointerDown"
                 @pointermove="onPointerMove"
                 @pointerup="finishPointer($event)"
                 @pointercancel="finishPointer($event, true)"
                 @lostpointercapture="finishPointer($event, true)"
+                @click="onImageClick"
                 @wheel.prevent="onWheel"
                 @contextmenu.prevent
               >
@@ -463,6 +496,9 @@ onBeforeUnmount(stop)
             </div>
             <p v-if="actionError" class="text-xs text-destructive" role="alert">
               {{ actionError }}
+            </p>
+            <p v-else-if="clickStatus" class="text-xs text-muted-foreground" role="status">
+              {{ clickStatus }}
             </p>
 
             <p class="text-xs leading-relaxed text-muted-foreground">
