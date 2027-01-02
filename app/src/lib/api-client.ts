@@ -90,7 +90,9 @@ export async function apiText(url: string, query?: Record<string, any>): Promise
   if (typeof res === 'string')
     return res
   if (res && typeof res === 'object') {
-    const data = (res as any).data ?? (res as any).message ?? ''
+    if ('code' in res && res.code !== 0)
+      throw new Error(res.message || res.msg || res.error || '读取日志失败')
+    const data = res.data ?? res.message ?? ''
     return String(data)
   }
   return String(res ?? '')

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { apiGet, apiPost, apiText } from '@/lib/api-client'
 import { clearToken, setToken } from '@/lib/auth-token'
+import { logsApi } from '@/services/api/dysync'
 
 const { fetchMock } = vi.hoisted(() => {
   const fetchMock = vi.fn()
@@ -56,6 +57,14 @@ describe('api-client', () => {
   it('日志接口按纯文本返回', async () => {
     fetchMock.mockResolvedValueOnce(json({ code: 0, data: 'line1\nline2' }))
 
-    await expect(apiText('/logs/GetLog/info/2026-12-30')).resolves.toBe('line1\nline2')
+    await expect(logsApi.content('info', '2027-01-02')).resolves.toBe('line1\nline2')
+    const [url] = fetchMock.mock.calls[0] as [string]
+    expect(new URL(url).pathname).toBe('/api/logs/GetLog/info/20270102')
+  })
+
+  it('日志接口失败时抛出错误，不把错误提示当作日志内容', async () => {
+    fetchMock.mockResolvedValueOnce(json({ code: -1, message: '日期格式错误' }))
+
+    await expect(apiText('/logs/GetLog/info/invalid')).rejects.toThrow('日期格式错误')
   })
 })

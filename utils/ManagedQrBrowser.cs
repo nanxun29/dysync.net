@@ -14,6 +14,8 @@ internal static class ManagedQrBrowser
     private static string _directory;
     private static volatile bool _installing;
     private static volatile string _installError;
+    private sealed record InstallProgress(string Stage, long DownloadedBytes = 0, long? TotalBytes = null);
+    private static volatile InstallProgress _progress;
 
     public static bool Supported => _directory != null && OperatingSystem.IsLinux() &&
         RuntimeInformation.OSArchitecture == Architecture.X64 &&
@@ -27,7 +29,11 @@ internal static class ManagedQrBrowser
 
     private static string Executable => Path.Combine(_directory, "chrome-linux64", "chrome");
     public static bool Installed => Supported && File.Exists(Executable);
-    public static object Status() => new { supported = Supported, installed = Installed, installing = _installing, error = _installError };
+    public static object Status() => new
+    {
+        supported = Supported, installed = Installed, installing = _installing,
+        error = _installError, progress = _progress
+    };
 
     public static void StartInstall(string source)
     {
@@ -47,6 +53,7 @@ internal static class ManagedQrBrowser
             return;
         }
         _installError = null;
+        _progress = new InstallProgress("connecting");
         _installing = true;
         _ = Task.Run(async () =>
         {
@@ -89,9 +96,21 @@ internal static class ManagedQrBrowser
             using (var response = await Http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, installToken))
             {
                 response.EnsureSuccessStatusCode();
+                var total = response.Content.Headers.ContentLength;
+                long downloaded = 0;
+                _progress = new InstallProgress("downloading", downloaded, total);
+                await using var input = await response.Content.ReadAsStreamAsync(installToken);
                 await using var file = File.Create(archive);
-                await response.Content.CopyToAsync(file, installToken);
+                var buffer = new byte[128 * 1024];
+                int count;
+                while ((count = await input.ReadAsync(buffer.AsMemory(), installToken)) != 0)
+                {
+                    await file.WriteAsync(buffer.AsMemory(0, count), installToken);
+                    downloaded += count;
+                    _progress = new InstallProgress("downloading", downloaded, total);
+                }
             }
+            _progress = new InstallProgress("extracting");
             ZipFile.ExtractToDirectory(archive, staging);
             File.Delete(archive);
             installToken.ThrowIfCancellationRequested();
@@ -106,6 +125,7 @@ internal static class ManagedQrBrowser
                 await process.WaitForExitAsync(installToken);
                 if (process.ExitCode != 0) throw new InvalidOperationException("无法设置 Chrome 执行权限。");
             }
+            _progress = new InstallProgress("checking");
             await using (var browser = await QrBrowserProvider.LaunchLocalAsync(executable, installToken))
             await using (var client = await CdpClient.ConnectAsync(browser.WebSocketUrl, installToken))
             {

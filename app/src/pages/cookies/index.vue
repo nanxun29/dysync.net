@@ -16,11 +16,12 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Progress } from '@/components/ui/progress'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { errorMessage } from '@/lib/api-client'
-import { formatNumber } from '@/lib/format'
+import { formatBytes, formatNumber } from '@/lib/format'
 import { cookieApi } from '@/services/api/dysync'
 
 import type { QrLoginResult } from './components/qr-login.types'
@@ -333,6 +334,22 @@ function statusInfo(r: any): { text: string, tone: 'green' | 'red' | 'amber' | '
 
 const qrBrowser = ref<QrBrowserStatus>()
 const browserBusy = ref(false)
+const browserProgress = computed(() => qrBrowser.value?.progress)
+const browserDownloadPercent = computed(() => {
+  const progress = browserProgress.value
+  if (progress?.stage !== 'downloading' || !progress.totalBytes)
+    return null
+  return Math.min(100, Math.floor(100 * progress.downloadedBytes / progress.totalBytes))
+})
+const browserStage = computed(() => {
+  switch (browserProgress.value?.stage) {
+    case 'connecting': return '正在连接下载源'
+    case 'downloading': return '正在下载 Chrome'
+    case 'extracting': return '正在解压 Chrome'
+    case 'checking': return '正在试启动 Chrome'
+    default: return '正在安装 Chrome'
+  }
+})
 let browserPoll: ReturnType<typeof setTimeout> | undefined
 let pageActive = true
 
@@ -424,29 +441,51 @@ onBeforeUnmount(() => {
     </template>
 
     <div class="space-y-4">
-      <Card v-if="qrBrowser?.supported" class="flex flex-wrap items-center justify-between gap-3 p-4">
-        <div class="space-y-1">
-          <p class="text-sm font-medium">
+      <Card v-if="qrBrowser?.supported" class="gap-0 p-0">
+        <details>
+          <summary class="cursor-pointer rounded-xl px-4 py-3 text-sm font-medium focus-visible:outline-ring">
             扫码浏览器
-          </p>
-          <p class="text-sm text-muted-foreground" aria-live="polite">
-            {{ qrBrowser.installing ? '正在下载并检查 Chrome，可离开本页。' : qrBrowser.installed ? '已安装，可以使用抖音 App 扫码。' : '可按需安装独立的 Chrome，用于生成抖音登录二维码。' }}
-          </p>
-          <p v-if="qrBrowser.error && !qrBrowser.installing" class="text-sm text-destructive" role="alert">
-            {{ qrBrowser.error }}
-          </p>
-        </div>
-        <Button v-if="qrBrowser.installed" variant="outline" size="sm" :disabled="qrBrowser.installing" @click="removeQrBrowser">
-          卸载浏览器
-        </Button>
-        <div v-else class="flex flex-wrap gap-2">
-          <Button size="sm" :disabled="browserBusy || qrBrowser.installing" @click="installQrBrowser('mirror')">
-            从国内镜像安装（npmmirror）
-          </Button>
-          <Button size="sm" variant="outline" :disabled="browserBusy || qrBrowser.installing" @click="installQrBrowser('official')">
-            从 Google 安装
-          </Button>
-        </div>
+            <span class="ms-2 text-xs font-normal text-muted-foreground">
+              {{ qrBrowser.installing ? (browserDownloadPercent !== null ? `下载中 ${browserDownloadPercent}%` : browserStage) : qrBrowser.installed ? '已安装' : qrBrowser.error ? '安装失败' : '未安装' }}
+            </span>
+          </summary>
+          <div class="flex flex-wrap items-center justify-between gap-3 border-t p-4">
+            <div class="min-w-0 grow space-y-1">
+              <p class="text-sm text-muted-foreground" aria-live="polite">
+                {{ qrBrowser.installing ? '安装在后台进行，可离开本页。' : qrBrowser.installed ? '已安装，可以使用抖音 App 扫码。' : '可按需安装独立的 Chrome，用于生成抖音登录二维码。' }}
+              </p>
+              <p v-if="qrBrowser.error && !qrBrowser.installing" class="text-sm text-destructive" role="alert">
+                {{ qrBrowser.error }}
+              </p>
+            </div>
+            <Button v-if="qrBrowser.installed" variant="outline" size="sm" :disabled="qrBrowser.installing" @click="removeQrBrowser">
+              卸载浏览器
+            </Button>
+            <div v-else-if="qrBrowser.installing" class="w-full space-y-2">
+              <div class="flex flex-wrap justify-between gap-x-3 gap-y-1 text-xs text-muted-foreground">
+                <span role="status">{{ browserStage }}</span>
+                <span v-if="browserProgress?.stage === 'downloading'" class="tabular-nums">
+                  {{ browserProgress.downloadedBytes ? formatBytes(browserProgress.downloadedBytes) : '0 B' }}
+                  <template v-if="browserProgress.totalBytes">
+                    / {{ formatBytes(browserProgress.totalBytes) }} · {{ browserDownloadPercent }}%
+                  </template>
+                </span>
+              </div>
+              <Progress v-if="browserDownloadPercent !== null" :model-value="browserDownloadPercent" aria-label="Chrome 下载进度" />
+              <div v-else role="progressbar" :aria-label="browserStage" class="h-2 overflow-hidden rounded-full bg-primary/20">
+                <div class="h-full w-1/3 animate-pulse rounded-full bg-primary motion-reduce:animate-none" />
+              </div>
+            </div>
+            <div v-else class="flex flex-wrap gap-2">
+              <Button size="sm" :disabled="browserBusy || qrBrowser.installing" @click="installQrBrowser('mirror')">
+                从国内镜像安装（npmmirror）
+              </Button>
+              <Button size="sm" variant="outline" :disabled="browserBusy || qrBrowser.installing" @click="installQrBrowser('official')">
+                从 Google 安装
+              </Button>
+            </div>
+          </div>
+        </details>
       </Card>
       <PageErrorAlert :message="loadError" @retry="load" />
 

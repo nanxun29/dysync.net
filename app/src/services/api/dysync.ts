@@ -69,6 +69,11 @@ export interface QrBrowserStatus {
   installed: boolean
   installing: boolean
   error?: string | null
+  progress?: {
+    stage: 'connecting' | 'downloading' | 'extracting' | 'checking'
+    downloadedBytes: number
+    totalBytes: number | null
+  } | null
 }
 
 // ---------- 授权 ----------
@@ -140,7 +145,7 @@ export const configApi = {
 export const logsApi = {
   files: () => apiGet<any>('/logs/list'),
   content: (type: string, date: string) =>
-    apiText(`/logs/GetLog/${encodeURIComponent(type)}/${encodeURIComponent(date)}`),
+    apiText(`/logs/GetLog/${encodeURIComponent(type)}/${encodeURIComponent(date.replaceAll('-', ''))}`),
 }
 
 export { request }

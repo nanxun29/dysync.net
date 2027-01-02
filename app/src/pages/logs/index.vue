@@ -19,8 +19,7 @@ defineOptions({ name: 'LogsPage' })
 
 const LOG_TYPE_OPTIONS = [
   { label: '运行日志', value: 'info' },
-  { label: '错误日志', value: 'error' },
-  { label: '警告日志', value: 'warn' },
+  { label: '警告与错误', value: 'error' },
   { label: '调试日志', value: 'debug' },
 ]
 
@@ -64,6 +63,9 @@ function lineClass(line: string) {
 }
 
 async function load() {
+  if (!logDate.value)
+    return
+
   loading.value = true
   loadError.value = ''
   try {
@@ -123,8 +125,8 @@ onMounted(load)
         <div class="flex flex-wrap items-center gap-2 border-b p-3">
           <SimpleSelect v-model="logType" :options="LOG_TYPE_OPTIONS" class="w-30" placeholder="日志级别" />
 
-          <div class="flex items-center gap-1">
-            <Button variant="outline" size="icon-sm" aria-label="前一天" @click="stepDate(-1)">
+          <div class="flex w-full min-w-0 items-center gap-1 sm:w-auto">
+            <Button variant="outline" size="icon-sm" class="shrink-0" aria-label="前一天" @click="stepDate(-1)">
               <ChevronLeftIcon />
             </Button>
             <Input
@@ -132,12 +134,12 @@ onMounted(load)
               type="date"
               :max="dayjs().format('YYYY-MM-DD')"
               aria-label="选择日期"
-              class="h-9 w-38 tabular-nums"
+              class="h-9 min-w-0 flex-1 tabular-nums sm:w-38 sm:flex-none"
             />
-            <Button variant="outline" size="icon-sm" aria-label="后一天" :disabled="isToday" @click="stepDate(1)">
+            <Button variant="outline" size="icon-sm" class="shrink-0" aria-label="后一天" :disabled="isToday" @click="stepDate(1)">
               <ChevronRightIcon />
             </Button>
-            <Button variant="ghost" size="sm" :disabled="isToday" @click="goToday">
+            <Button variant="ghost" size="sm" class="shrink-0" :disabled="isToday" @click="goToday">
               今天
             </Button>
           </div>
@@ -145,7 +147,7 @@ onMounted(load)
           <SearchInput
             v-model="keyword"
             placeholder="过滤日志关键词"
-            class="min-w-0 flex-1 sm:ml-auto sm:max-w-64"
+            class="w-full min-w-0 sm:ml-auto sm:max-w-64"
           />
         </div>
 
