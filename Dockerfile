@@ -7,7 +7,7 @@ ARG SOURCE_DATE_EPOCH
 ARG VITE_BUILD_TIMESTAMP
 ENV VITE_BUILD_TIMESTAMP=${VITE_BUILD_TIMESTAMP}
 WORKDIR /src/app
-COPY app/package.json app/pnpm-lock.yaml ./
+COPY app/package.json app/pnpm-lock.yaml app/pnpm-workspace.yaml ./
 RUN npx --yes pnpm@11.28.11 install --frozen-lockfile
 COPY app/ ./
 RUN npm run build

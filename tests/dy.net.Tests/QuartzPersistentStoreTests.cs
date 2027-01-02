@@ -19,6 +19,9 @@ public class QuartzPersistentStoreTests
 
             var legacyJobKey = new JobKey($"legacy-{Guid.NewGuid():N}", "tests");
             var legacyServices = new ServiceCollection();
+            // Quartz keeps a process-wide logger factory after the test container is disposed.
+            legacyServices.AddSingleton<Microsoft.Extensions.Logging.ILoggerFactory>(
+                Microsoft.Extensions.Logging.Abstractions.NullLoggerFactory.Instance);
             legacyServices.AddLogging();
             legacyServices.AddQuartz(q =>
             {
@@ -46,6 +49,8 @@ public class QuartzPersistentStoreTests
             await legacyScheduler.Shutdown(waitForJobsToComplete: false);
 
             var services = new ServiceCollection();
+            services.AddSingleton<Microsoft.Extensions.Logging.ILoggerFactory>(
+                Microsoft.Extensions.Logging.Abstractions.NullLoggerFactory.Instance);
             services.AddLogging();
             services.AddQuartzService(dataRoot);
 
