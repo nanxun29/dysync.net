@@ -56,16 +56,19 @@ namespace dy.net.service
                 .OrderBy(x => x.CreatedAt).Take(50).ToListAsync();
             VideoDownloadTaskItem item = null;
             var isSourceProbe = false;
+            var acquiredProbe = false;
             foreach (var candidate in candidates)
             {
-                var access = candidate.Stage == VideoTaskItemStage.WaitingForSource
+                var waitingForSource = candidate.Stage == VideoTaskItemStage.WaitingForSource;
+                var access = waitingForSource
                     ? await tasks.TryAcquireSourceAsync(candidate.CookieId, candidate.Id)
                     : await tasks.GetSourceAccessAsync(candidate.CookieId);
                 if (access.Allowed)
                 {
                     item = candidate;
                     isSourceProbe = access.IsProbe;
-                    if (item.Stage == VideoTaskItemStage.WaitingForSource)
+                    acquiredProbe = waitingForSource && access.IsProbe;
+                    if (waitingForSource)
                     {
                         item.Stage = VideoTaskItemStage.Pending;
                         item.ErrorMessage = null;
@@ -80,93 +83,101 @@ namespace dy.net.service
                     await tasks.WaitItemForSourceAsync(candidate.Id, candidate.CookieId, access.Message);
             }
             if (item == null) return false;
-            var task = await db.Queryable<VideoDownloadTask>().InSingleAsync(item.TaskId);
-            if (task == null || task.Type == VideoTaskType.Redownload) return false;
             try
             {
-                await tasks.EnsureTaskStorageAvailableAsync(task.Id);
-            }
-            catch (InvalidOperationException ex)
-            {
-                item.Stage = VideoTaskItemStage.WaitingForStorage;
-                item.ErrorType = VideoTaskErrorType.StorageUnavailable;
-                item.ErrorMessage = ex.Message;
-                item.UpdatedAt = DateTime.Now;
-                await db.Updateable(item).ExecuteCommandAsync();
-                await tasks.BlockTaskForStorageAsync(task.Id, ex.Message);
-                await tasks.RefreshCountsAsync(task.Id);
+                var task = await db.Queryable<VideoDownloadTask>().InSingleAsync(item.TaskId);
+                if (task == null || task.Type == VideoTaskType.Redownload) return false;
+                try
+                {
+                    await tasks.EnsureTaskStorageAvailableAsync(task.Id);
+                }
+                catch (InvalidOperationException ex)
+                {
+                    item.Stage = VideoTaskItemStage.WaitingForStorage;
+                    item.ErrorType = VideoTaskErrorType.StorageUnavailable;
+                    item.ErrorMessage = ex.Message;
+                    item.UpdatedAt = DateTime.Now;
+                    await db.Updateable(item).ExecuteCommandAsync();
+                    await tasks.BlockTaskForStorageAsync(task.Id, ex.Message);
+                    await tasks.RefreshCountsAsync(task.Id);
+                    return true;
+                }
+                await tasks.StartTaskAsync(task.Id);
+                try
+                {
+                    if (string.IsNullOrWhiteSpace(item.RetrySnapshotJson))
+                        throw new InvalidOperationException("该失败条目缺少可恢复快照，请重新执行对应的同步任务。");
+                    var video = JsonConvert.DeserializeObject<DouyinVideo>(item.RetrySnapshotJson)
+                                ?? throw new InvalidOperationException("任务缺少视频恢复快照。");
+                    var cookie = await db.Queryable<DouyinCookie>().InSingleAsync(video.CookieId)
+                                 ?? throw new InvalidOperationException("任务所属抖音授权不存在。");
+                    if (string.IsNullOrWhiteSpace(cookie.Cookies)) throw new InvalidOperationException("Cookie 无效，无法恢复下载。");
+                    var storedUrls = DeserializeUrls(item.SourceUrlsJson);
+                    if (!string.IsNullOrWhiteSpace(video.VideoUrl) && !storedUrls.Contains(video.VideoUrl)) storedUrls.Insert(0, video.VideoUrl);
+                    var resolvedUrls = (await scope.ServiceProvider.GetRequiredService<DouyinMigrationSourceResolver>()
+                        .ResolveAsync(video, cookie, cancellationToken)).ToList();
+                    var urls = (isSourceProbe ? resolvedUrls.Concat(storedUrls) : storedUrls.Concat(resolvedUrls))
+                        .Where(x => !string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.Ordinal).Take(12).ToList();
+                    if (urls.Count == 0) throw new InvalidOperationException("作品没有可用下载地址，可能已下架或设为私密。");
+                    await tasks.SetItemStageAsync(item.Id, VideoTaskItemStage.Downloading, video.VideoSavePath);
+                    var storage = scope.ServiceProvider.GetRequiredService<MediaStorageRouter>().Resolve(video.StorageType);
+                    var existingLength = await storage.GetLengthAsync(video.VideoSavePath, cancellationToken);
+                    if (!existingLength.HasValue || existingLength <= 0)
+                    {
+                        var downloaded = await scope.ServiceProvider.GetRequiredService<DouyinHttpClientService>()
+                            .DownloadToStorageAsync(video.StorageType, urls[0], video.VideoSavePath, cookie.Cookies,
+                                urls.Skip(1).ToList(), cancellationToken, Math.Min(12, urls.Count));
+                        if (!downloaded.Success)
+                        {
+                            await tasks.MarkDownloadFailedAsync(item.Id, cookie.Id, downloaded);
+                            await CompleteWhenIdleAsync(db, tasks, task.Id);
+                            return true;
+                        }
+                        video.VideoSavePath = downloaded.ActualSavePath;
+                        await tasks.RecordSourceSuccessAsync(cookie.Id);
+                    }
+                    await tasks.SetItemStageAsync(item.Id, VideoTaskItemStage.Verifying, video.VideoSavePath);
+                    var length = await storage.GetLengthAsync(video.VideoSavePath, cancellationToken) ?? 0;
+                    if (length <= 0) throw new IOException("下载后的主媒体不存在或为空。");
+                    if (item.ExpectedLength > 0 && length != item.ExpectedLength)
+                        throw new IOException($"下载长度不一致：期望 {item.ExpectedLength}，实际 {length}。");
+                    await tasks.SetItemStageAsync(item.Id, VideoTaskItemStage.Committing, video.VideoSavePath);
+                    video.FileSize = length;
+                    video.SyncTime = DateTime.Now;
+                    if (string.IsNullOrWhiteSpace(video.Id)) video.Id = Guid.NewGuid().ToString("N");
+                    await db.Storageable(video).ExecuteCommandAsync();
+                    var warning = "恢复任务仅保证主媒体，封面、头像或 NFO 将在后续同步补齐。";
+                    var cleanupPending = false;
+                    string cleanupError = null;
+                    if (video.SupersededStorageSnapshot != null)
+                    {
+                        try
+                        {
+                            await scope.ServiceProvider.GetRequiredService<DouyinVideoService>()
+                                .CleanupSupersededLocalArtifactsAsync(video.SupersededStorageSnapshot, video.VideoSavePath);
+                        }
+                        catch (Exception cleanupException)
+                        {
+                            cleanupPending = true;
+                            cleanupError = cleanupException.GetBaseException().Message;
+                            warning += $" 旧本地文件清理失败，可在确认远端文件后稍后重试：{cleanupError}";
+                        }
+                    }
+                    await tasks.MarkSucceededAsync(item.Id, length, video.Id, warning, cleanupPending, cleanupError);
+                    await CompleteWhenIdleAsync(db, tasks, task.Id);
+                }
+                catch (Exception ex)
+                {
+                    await tasks.MarkFailedAsync(item.Id, ex);
+                    await CompleteWhenIdleAsync(db, tasks, task.Id);
+                }
                 return true;
             }
-            await tasks.StartTaskAsync(task.Id);
-            try
+            finally
             {
-                if (string.IsNullOrWhiteSpace(item.RetrySnapshotJson))
-                    throw new InvalidOperationException("该失败条目缺少可恢复快照，请重新执行对应的同步任务。");
-                var video = JsonConvert.DeserializeObject<DouyinVideo>(item.RetrySnapshotJson)
-                            ?? throw new InvalidOperationException("任务缺少视频恢复快照。");
-                var cookie = await db.Queryable<DouyinCookie>().InSingleAsync(video.CookieId)
-                             ?? throw new InvalidOperationException("任务所属抖音授权不存在。");
-                if (string.IsNullOrWhiteSpace(cookie.Cookies)) throw new InvalidOperationException("Cookie 无效，无法恢复下载。");
-                var storedUrls = DeserializeUrls(item.SourceUrlsJson);
-                if (!string.IsNullOrWhiteSpace(video.VideoUrl) && !storedUrls.Contains(video.VideoUrl)) storedUrls.Insert(0, video.VideoUrl);
-                var resolvedUrls = (await scope.ServiceProvider.GetRequiredService<DouyinMigrationSourceResolver>()
-                    .ResolveAsync(video, cookie, cancellationToken)).ToList();
-                var urls = (isSourceProbe ? resolvedUrls.Concat(storedUrls) : storedUrls.Concat(resolvedUrls))
-                    .Where(x => !string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.Ordinal).Take(12).ToList();
-                if (urls.Count == 0) throw new InvalidOperationException("作品没有可用下载地址，可能已下架或设为私密。");
-                await tasks.SetItemStageAsync(item.Id, VideoTaskItemStage.Downloading, video.VideoSavePath);
-                var storage = scope.ServiceProvider.GetRequiredService<MediaStorageRouter>().Resolve(video.StorageType);
-                var existingLength = await storage.GetLengthAsync(video.VideoSavePath, cancellationToken);
-                if (!existingLength.HasValue || existingLength <= 0)
-                {
-                    var downloaded = await scope.ServiceProvider.GetRequiredService<DouyinHttpClientService>()
-                        .DownloadToStorageAsync(video.StorageType, urls[0], video.VideoSavePath, cookie.Cookies,
-                            urls.Skip(1).ToList(), cancellationToken, Math.Min(12, urls.Count));
-                    if (!downloaded.Success)
-                    {
-                        await tasks.MarkDownloadFailedAsync(item.Id, cookie.Id, downloaded);
-                        await CompleteWhenIdleAsync(db, tasks, task.Id);
-                        return true;
-                    }
-                    video.VideoSavePath = downloaded.ActualSavePath;
-                    await tasks.RecordSourceSuccessAsync(cookie.Id);
-                }
-                await tasks.SetItemStageAsync(item.Id, VideoTaskItemStage.Verifying, video.VideoSavePath);
-                var length = await storage.GetLengthAsync(video.VideoSavePath, cancellationToken) ?? 0;
-                if (length <= 0) throw new IOException("下载后的主媒体不存在或为空。");
-                if (item.ExpectedLength > 0 && length != item.ExpectedLength)
-                    throw new IOException($"下载长度不一致：期望 {item.ExpectedLength}，实际 {length}。");
-                await tasks.SetItemStageAsync(item.Id, VideoTaskItemStage.Committing, video.VideoSavePath);
-                video.FileSize = length;
-                video.SyncTime = DateTime.Now;
-                if (string.IsNullOrWhiteSpace(video.Id)) video.Id = Guid.NewGuid().ToString("N");
-                await db.Storageable(video).ExecuteCommandAsync();
-                var warning = "恢复任务仅保证主媒体，封面、头像或 NFO 将在后续同步补齐。";
-                var cleanupPending = false;
-                string cleanupError = null;
-                if (video.SupersededStorageSnapshot != null)
-                {
-                    try
-                    {
-                        await scope.ServiceProvider.GetRequiredService<DouyinVideoService>()
-                            .CleanupSupersededLocalArtifactsAsync(video.SupersededStorageSnapshot, video.VideoSavePath);
-                    }
-                    catch (Exception cleanupException)
-                    {
-                        cleanupPending = true;
-                        cleanupError = cleanupException.GetBaseException().Message;
-                        warning += $" 旧本地文件清理失败，可在确认远端文件后稍后重试：{cleanupError}";
-                    }
-                }
-                await tasks.MarkSucceededAsync(item.Id, length, video.Id, warning, cleanupPending, cleanupError);
-                await CompleteWhenIdleAsync(db, tasks, task.Id);
+                // 任何退出路径（含存储等待、缺快照失败等）都不能把来源探测占位留死。
+                if (acquiredProbe) await tasks.ReleaseSourceProbeAsync(item.CookieId);
             }
-            catch (Exception ex)
-            {
-                await tasks.MarkFailedAsync(item.Id, ex);
-                await CompleteWhenIdleAsync(db, tasks, task.Id);
-            }
-            return true;
         }
 
         private static async Task CompleteWhenIdleAsync(ISqlSugarClient db, VideoTaskService tasks, string taskId)

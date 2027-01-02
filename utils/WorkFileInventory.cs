@@ -15,19 +15,27 @@ public static class WorkFileInventory
 
     internal static List<string> Discover(DouyinVideo video, bool recoverLegacySidecars)
     {
+        var remote = video.StorageType.IsRemote();
         var paths = new HashSet<string>(PathComparer);
         var workDirectories = new HashSet<string>(PathComparer);
         foreach (var file in new[] { video.VideoSavePath, video.VideoCoverSavePath }.Where(x => !string.IsNullOrWhiteSpace(x)))
         {
-            var parent = Path.GetDirectoryName(Path.GetFullPath(file));
-            if (!string.IsNullOrWhiteSpace(parent)) workDirectories.Add(Path.TrimEndingDirectorySeparator(parent));
+            var parent = GetParent(file, remote);
+            if (!string.IsNullOrWhiteSpace(parent)) workDirectories.Add(parent);
         }
         void Add(string path, bool fromManifest = false)
         {
             if (string.IsNullOrWhiteSpace(path)) return;
-            var safe = UserPathGuard.ValidateFile(path, "作品文件", mustExist: false);
+            var safe = Validate(path, remote);
             // A file manifest is never a directory list. Recognize stale work-directory entries even after a move.
-            if (fromManifest && (Directory.Exists(safe) || (!File.Exists(safe) && workDirectories.Contains(Path.TrimEndingDirectorySeparator(safe))))) return;
+            if (remote)
+            {
+                if (fromManifest && workDirectories.Contains(safe)) return;
+            }
+            else if (fromManifest && (Directory.Exists(safe) || (!File.Exists(safe) && workDirectories.Contains(Path.TrimEndingDirectorySeparator(safe)))))
+            {
+                return;
+            }
             paths.Add(safe);
         }
         if (!string.IsNullOrWhiteSpace(video.SavedFiles))
@@ -40,17 +48,21 @@ public static class WorkFileInventory
             foreach (var file in JsonConvert.DeserializeObject<List<dy.net.model.dto.DouyinMergeVideoDto>>(video.DynamicVideos) ?? new()) Add(file.Path);
 
         // Legacy records have no manifest. Recover only the exact numbered sidecar naming convention.
-        var primary = video.VideoSavePath;
-        if (!string.IsNullOrWhiteSpace(primary))
+        // Remote storage paths are virtual and cannot be enumerated through the local filesystem.
+        if (!remote)
         {
-            var directory = UserPathGuard.ValidateDirectory(Path.GetDirectoryName(primary), "作品目录", mustExist: false);
-            var stem = Path.GetFileNameWithoutExtension(primary);
-            if (stem.EndsWith("-poster", StringComparison.Ordinal)) stem = stem[..^7];
-            if (recoverLegacySidecars && Directory.Exists(directory) && video.IsMergeVideo == 1 && string.IsNullOrWhiteSpace(video.SavedFiles))
+            var primary = video.VideoSavePath;
+            if (!string.IsNullOrWhiteSpace(primary))
             {
-                var pattern = new Regex("^" + Regex.Escape(stem) + @"\d{3,}\.(jpg|jpeg|png|webp|mp3|m4a|aac|wav)$", RegexOptions.IgnoreCase);
-                foreach (var path in Directory.EnumerateFiles(directory))
-                    if (pattern.IsMatch(Path.GetFileName(path))) Add(path);
+                var directory = UserPathGuard.ValidateDirectory(Path.GetDirectoryName(primary), "作品目录", mustExist: false);
+                var stem = Path.GetFileNameWithoutExtension(primary);
+                if (stem.EndsWith("-poster", StringComparison.Ordinal)) stem = stem[..^7];
+                if (recoverLegacySidecars && Directory.Exists(directory) && video.IsMergeVideo == 1 && string.IsNullOrWhiteSpace(video.SavedFiles))
+                {
+                    var pattern = new Regex("^" + Regex.Escape(stem) + @"\d{3,}\.(jpg|jpeg|png|webp|mp3|m4a|aac|wav)$", RegexOptions.IgnoreCase);
+                    foreach (var path in Directory.EnumerateFiles(directory))
+                        if (pattern.IsMatch(Path.GetFileName(path))) Add(path);
+                }
             }
         }
         return paths.ToList();
@@ -73,9 +85,52 @@ public static class WorkFileInventory
     public static void Refresh(DouyinVideo video)
     {
         var paths = Discover(video);
+        if (video.StorageType.IsRemote())
+        {
+            // 远端存储的路径是 OpenList/WebDAV 虚拟路径，不能交给本地文件系统或飞牛 /volN 校验。
+            // 文件清单来自上传结果与远端字段；大小沿用写入时记录，无法在本地通过 FileInfo 重新测量。
+            video.SavedFiles = JsonConvert.SerializeObject(paths);
+            if (paths.Count == 0)
+                video.FileSizeStatus = "unresolved";
+            else if (string.IsNullOrWhiteSpace(video.FileSizeStatus) || video.FileSizeStatus == "unresolved")
+                video.FileSizeStatus = "ok";
+            return;
+        }
         var result = Measure(paths);
         video.FileSize = result.Bytes;
         video.SavedFiles = JsonConvert.SerializeObject(paths);
         video.FileSizeStatus = result.Missing > 0 ? "missing" : paths.Count == 0 ? "unresolved" : "ok";
+    }
+
+    private static string Validate(string path, bool remote)
+    {
+        if (!remote)
+            return UserPathGuard.ValidateFile(path, "作品文件", mustExist: false);
+        return NormalizeRemotePath(path, "作品文件");
+    }
+
+    private static string GetParent(string path, bool remote)
+    {
+        if (!remote)
+        {
+            var parent = Path.GetDirectoryName(Path.GetFullPath(path));
+            return string.IsNullOrWhiteSpace(parent) ? null : Path.TrimEndingDirectorySeparator(parent);
+        }
+        var normalized = NormalizeRemotePath(path, "作品文件");
+        var index = normalized.LastIndexOf('/');
+        if (index <= 0) return null;
+        return normalized[..index];
+    }
+
+    private static string NormalizeRemotePath(string input, string label)
+    {
+        if (string.IsNullOrWhiteSpace(input))
+            throw new UserPathException($"{label}不能为空");
+        var normalized = input.Trim().Replace('\\', '/');
+        if (normalized.IndexOf('\0') >= 0)
+            throw new UserPathException($"{label}包含非法字符");
+        if (normalized.Split('/').Any(segment => segment == ".."))
+            throw new UserPathException($"{label}包含非法路径");
+        return normalized.Length > 1 ? normalized.TrimEnd('/') : normalized;
     }
 }

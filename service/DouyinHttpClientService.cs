@@ -189,7 +189,7 @@ namespace dy.net.service
                 }
             }
 
-            var result = await SendSignedApiRequestOnceAsync(method, path, signable, session, referer, body, csrfToken);
+            var result = await SendSignedWithTransientRetryAsync(method, path, signable, session, referer, body, csrfToken);
 
             if (result.IsBlocked && session.UifidSource == "cookie")
             {
@@ -198,7 +198,7 @@ namespace dy.net.service
                     var visitor = await FetchVisitorIdentityAsync(cookie);
                     if (visitor != null && !string.IsNullOrEmpty(visitor.Uifid))
                     {
-                        var retryResult = await SendSignedApiRequestOnceAsync(method, path, signable, visitor, referer, body, csrfToken);
+                        var retryResult = await SendSignedWithTransientRetryAsync(method, path, signable, visitor, referer, body, csrfToken);
                         if (!retryResult.IsBlocked)
                             return retryResult;
                         Log.Warning("使用访客身份重试后仍被抖音网关拦截，path={Path}", path);
@@ -211,6 +211,34 @@ namespace dy.net.service
             }
 
             return result;
+        }
+
+        private async Task<DouyinApiResult> SendSignedWithTransientRetryAsync(
+            HttpMethod method,
+            string path,
+            IEnumerable<KeyValuePair<string, string>> signableParameters,
+            DouyinSession session,
+            string referer,
+            string body,
+            string csrfToken)
+        {
+            for (var attempt = 0; ; attempt++)
+            {
+                try
+                {
+                    var result = await SendSignedApiRequestOnceAsync(method, path, signableParameters, session, referer, body, csrfToken);
+                    if (!IsTransientStatus(result.StatusCode) || attempt >= TransientRequestRetryCount)
+                        return result;
+                    Log.Warning("抖音接口暂时返回 HTTP {Status}，正在进行第 {Retry}/{MaxRetry} 次有限重试",
+                        (int)result.StatusCode, attempt + 1, TransientRequestRetryCount);
+                }
+                catch (Exception ex) when (IsTransientRequestFailure(ex) && attempt < TransientRequestRetryCount)
+                {
+                    Log.Warning("抖音接口连接失败，正在进行第 {Retry}/{MaxRetry} 次有限重试：{Reason}",
+                        attempt + 1, TransientRequestRetryCount, ex.GetBaseException().Message);
+                }
+                await DelayTransientRetryAsync(attempt + 1, CancellationToken.None);
+            }
         }
 
         private async Task<DouyinApiResult> SendSignedApiRequestOnceAsync(
@@ -672,28 +700,31 @@ namespace dy.net.service
 
             try
             {
-                var requestUrl = "/aweme/v1/web/aweme/favorite";
-                var refererValue = "https://www.douyin.com/user/self?showTab=like";
-
+                // 喜欢列表与收藏/关注一样走网页签名请求，避免无签名请求被网关返回空响应。
                 var requestParameters = DouyinRequestParamManager.CreateFavoriteParams(
-                    secUserId, cursor, count);
+                    DouyinWebSigner.NormalizeSecUserId(secUserId), cursor, count);
+                var result = await SendSignedApiRequestAsync(
+                    HttpMethod.Get,
+                    "/aweme/v1/web/aweme/favorite/",
+                    requestParameters,
+                    DouyinWebSigner.FavoriteReferer,
+                    cookie);
 
-                using var response = await GetHttpResponseMessage(HttpMethod.Get, requestUrl, requestParameters, refererValue, cookie);
-                if (response.IsSuccessStatusCode)
+                if (result.IsBlocked)
                 {
-                    using var stream = await response.Content.ReadAsStreamAsync();
-                    using var reader = new StreamReader(stream);
-                    using var jsonReader = new JsonTextReader(reader);
-                    var model = JsonSerializer.Create(_jsonSettings).Deserialize<DouyinVideoInfoResponse>(jsonReader);
-                    if (model == null)
-                        Log.Error($"SyncFavoriteVideos fail, data is null");
-                    return model;
-                }
-                else
-                {
-                    Log.Error($"SyncFavoriteVideos fail: {response.StatusCode}");
+                    Log.Error("SyncFavoriteVideos blocked by douyin gateway, status={StatusCode}", result.StatusCode);
                     return null;
                 }
+                if (!result.IsSuccess)
+                {
+                    Log.Error($"SyncFavoriteVideos fail: {result.StatusCode}");
+                    return null;
+                }
+
+                var model = DeserializeJson<DouyinVideoInfoResponse>(result.Body);
+                if (model == null)
+                    Log.Error($"SyncFavoriteVideos fail, data is null");
+                return model;
             }
             catch (Exception ex)
             {
@@ -715,30 +746,29 @@ namespace dy.net.service
 
             try
             {
-                var requestUrl = "/aweme/v1/web/aweme/post";
-                var refererValue = "https://www.douyin.com/user/";
-
+                // 博主作品列表与关注/收藏列表保持一致：路径带末尾斜杠并附加网页签名。
+                var normalizedSecUserId = DouyinWebSigner.NormalizeSecUserId(secUserId);
                 var requestParameters = DouyinRequestParamManager.CreatePostParams(
-                    secUserId, cursor, count);
+                    normalizedSecUserId, cursor, count);
+                var result = await SendSignedApiRequestAsync(
+                    HttpMethod.Get,
+                    "/aweme/v1/web/aweme/post/",
+                    requestParameters,
+                    $"{DouyinWebSigner.DouyinOrigin}/user/{normalizedSecUserId}",
+                    cookie);
 
-                using var response = await GetHttpResponseMessage(HttpMethod.Get, requestUrl, requestParameters, refererValue, cookie);
-                if (response.IsSuccessStatusCode)
-                {
-                    using var stream = await response.Content.ReadAsStreamAsync();
-                    using var reader = new StreamReader(stream);
-                    using var jsonReader = new JsonTextReader(reader);
-                    var model = JsonSerializer.Create(_jsonSettings).Deserialize<DouyinVideoInfoResponse>(jsonReader);
-                    if (model == null)
-                        throw new InvalidDataException("获取博主作品列表失败：响应内容为空或无法解析");
-                    return model;
-                }
-                else
-                {
+                if (result.IsBlocked)
+                    throw new InvalidOperationException("获取博主作品列表失败：抖音网关拦截了本次请求");
+                if (!result.IsSuccess)
                     throw new HttpRequestException(
-                        $"获取博主作品列表失败：HTTP {(int)response.StatusCode} {response.StatusCode}",
+                        $"获取博主作品列表失败：HTTP {(int)result.StatusCode} {result.StatusCode}",
                         null,
-                        response.StatusCode);
-                }
+                        result.StatusCode);
+
+                var model = DeserializeJson<DouyinVideoInfoResponse>(result.Body);
+                if (model == null)
+                    throw new InvalidDataException("获取博主作品列表失败：响应内容为空或无法解析");
+                return model;
             }
             catch (Exception ex)
             {

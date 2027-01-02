@@ -392,8 +392,7 @@ namespace dy.net.utils
             parameters.Add("publish_video_strategy_type", "2");
             parameters.Add("from_user_page", "1");
             parameters.Add("uifid", "");
-            parameters.Add("msToken", "");
-            parameters.Add("a_bogus", "");
+            // 与关注/收藏接口一致：不再携带空的 msToken / a_bogus 占位，由网页签名统一补充签名字段。
             parameters.Add("verifyFp", "");
             parameters.Add("fp", "");
             parameters.Add("x-secsdk-web-expire", "");

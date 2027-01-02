@@ -211,6 +211,7 @@ namespace dy.net.service
             item.UpdatedAt = DateTime.Now;
             await _db.Updateable(item).ExecuteCommandAsync();
             await RecordStorageSuccessAsync(item.TaskId);
+            await ReleaseSourceProbeAsync(item.CookieId);
             await RefreshCountsAsync(item.TaskId);
         }
 
@@ -235,6 +236,7 @@ namespace dy.net.service
             item.CompletedAt = DateTime.Now;
             item.UpdatedAt = DateTime.Now;
             await _db.Updateable(item).ExecuteCommandAsync();
+            await ReleaseSourceProbeAsync(cookieId);
             await RefreshCountsAsync(taskId);
         }
 
@@ -250,6 +252,7 @@ namespace dy.net.service
             await _db.Updateable(item).ExecuteCommandAsync();
             if (errorType == VideoTaskErrorType.StorageUnavailable)
                 await RecordStorageFailureAsync(item.TaskId, item.ErrorMessage);
+            await ReleaseSourceProbeAsync(item.CookieId);
             await RefreshCountsAsync(item.TaskId);
         }
 
@@ -309,6 +312,9 @@ namespace dy.net.service
             return disposition;
         }
 
+        /// <summary>一次来源恢复探测最长占用时间；超时后释放占位，避免异常路径把整账号锁死。</summary>
+        private static readonly TimeSpan SourceProbeTimeout = TimeSpan.FromMinutes(15);
+
         public async Task<SourceAccessDecision> GetSourceAccessAsync(string cookieId)
         {
             if (string.IsNullOrWhiteSpace(cookieId))
@@ -316,6 +322,7 @@ namespace dy.net.service
             var cookie = await _db.Queryable<DouyinCookie>().InSingleAsync(cookieId);
             if (cookie == null)
                 return new SourceAccessDecision { Allowed = false, Message = "任务所属抖音授权不存在。" };
+            await ExpireStaleSourceProbeAsync(cookie);
             if (cookie.SourceRequiresAuthorization)
                 return new SourceAccessDecision { Allowed = false, Message = "该抖音授权需要重新授权。" };
             var now = DateTime.UtcNow;
@@ -334,19 +341,63 @@ namespace dy.net.service
             var access = await GetSourceAccessAsync(cookieId);
             if (!access.Allowed || !access.IsProbe) return access;
             var cookie = await _db.Queryable<DouyinCookie>().InSingleAsync(cookieId);
+            if (cookie == null)
+                return new SourceAccessDecision { Allowed = false, Message = "任务所属抖音授权不存在。" };
+            await ExpireStaleSourceProbeAsync(cookie);
             if (cookie.SourceProbeInProgress)
                 return new SourceAccessDecision { Allowed = false, RetryAt = cookie.SourceCooldownUntil, Message = "该授权正在执行来源恢复探测。" };
 
-            var oldest = await _db.Queryable<VideoDownloadTaskItem>()
-                .Where(x => x.CookieId == cookieId && x.Stage == VideoTaskItemStage.WaitingForSource)
-                .OrderBy(x => x.CreatedAt).FirstAsync();
-            if (oldest != null && !string.IsNullOrWhiteSpace(itemId) && oldest.Id != itemId)
-                return new SourceAccessDecision { Allowed = false, Message = "等待由最早的失败条目执行来源恢复探测。" };
+            // “只能由最早等待条目探测”只约束正在排队的等待条目；
+            // 同步任务新产生的 Pending 条目没有等待队列身份，不能被历史等待条目一直挡住。
+            var current = string.IsNullOrWhiteSpace(itemId)
+                ? null
+                : await _db.Queryable<VideoDownloadTaskItem>().InSingleAsync(itemId);
+            if (current != null && current.Stage == VideoTaskItemStage.WaitingForSource)
+            {
+                var oldest = await _db.Queryable<VideoDownloadTaskItem>()
+                    .Where(x => x.CookieId == cookieId && x.Stage == VideoTaskItemStage.WaitingForSource)
+                    .OrderBy(x => x.CreatedAt).FirstAsync();
+                if (oldest != null && oldest.Id != itemId)
+                    return new SourceAccessDecision { Allowed = false, Message = "等待由最早的失败条目执行来源恢复探测。" };
+            }
 
             cookie.SourceProbeInProgress = true;
             cookie.SourceHealthUpdatedAt = DateTime.UtcNow;
             await _db.Updateable(cookie).ExecuteCommandAsync();
             return new SourceAccessDecision { Allowed = true, IsProbe = true, Message = "正在探测抖音媒体来源是否恢复。" };
+        }
+
+        /// <summary>
+        /// 释放来源恢复探测占位但保留“待探测”状态，让后续条目可以继续探测。
+        /// 非来源类失败、跳过或图文合成成功都不会调用 RecordSourceSuccess/RecordSourceFailure，必须显式释放。
+        /// </summary>
+        public async Task ReleaseSourceProbeAsync(string cookieId)
+        {
+            if (string.IsNullOrWhiteSpace(cookieId)) return;
+            var cookie = await _db.Queryable<DouyinCookie>().InSingleAsync(cookieId);
+            if (cookie == null || !cookie.SourceProbeInProgress) return;
+            cookie.SourceProbeInProgress = false;
+            if (!cookie.SourceRequiresAuthorization) cookie.SourceProbePending = true;
+            cookie.SourceHealthUpdatedAt = DateTime.UtcNow;
+            await _db.Updateable(cookie).ExecuteCommandAsync();
+        }
+
+        private async Task ExpireStaleSourceProbeAsync(DouyinCookie cookie)
+        {
+            if (cookie == null || !cookie.SourceProbeInProgress) return;
+            var raw = cookie.SourceHealthUpdatedAt;
+            if (raw.HasValue)
+            {
+                // 写入方统一使用 UtcNow；SQLite 读回可能是 Unspecified，不能当作本地时间再转一次 UTC。
+                var updatedUtc = raw.Value.Kind == DateTimeKind.Local
+                    ? raw.Value.ToUniversalTime()
+                    : DateTime.SpecifyKind(raw.Value, DateTimeKind.Utc);
+                if (DateTime.UtcNow - updatedUtc < SourceProbeTimeout) return;
+            }
+            cookie.SourceProbeInProgress = false;
+            if (!cookie.SourceRequiresAuthorization) cookie.SourceProbePending = true;
+            cookie.SourceHealthUpdatedAt = DateTime.UtcNow;
+            await _db.Updateable(cookie).ExecuteCommandAsync();
         }
 
         public async Task RecordSourceSuccessAsync(string cookieId)

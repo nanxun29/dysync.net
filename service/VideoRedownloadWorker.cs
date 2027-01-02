@@ -94,80 +94,90 @@ namespace dy.net.service
                 await CompleteTaskWhenIdleAsync(db, tasks, job.TaskId);
                 return;
             }
-            if (!string.IsNullOrWhiteSpace(job.TaskItemId))
-            {
-                var tracked = await db.Queryable<VideoDownloadTaskItem>().InSingleAsync(job.TaskItemId);
-                var access = tracked?.Stage == VideoTaskItemStage.WaitingForSource
-                    ? await tasks.TryAcquireSourceAsync(video.CookieId, tracked.Id)
-                    : await tasks.GetSourceAccessAsync(video.CookieId);
-                if (!access.Allowed)
-                {
-                    await tasks.WaitItemForSourceAsync(job.TaskItemId, video.CookieId, access.Message);
-                    return;
-                }
-                if (tracked?.Stage == VideoTaskItemStage.WaitingForSource)
-                {
-                    tracked.Stage = VideoTaskItemStage.Pending;
-                    tracked.ErrorMessage = null;
-                    tracked.ErrorType = VideoTaskErrorType.None;
-                    tracked.UpdatedAt = DateTime.Now;
-                    await db.Updateable(tracked).ExecuteCommandAsync();
-                }
-            }
-            if (!string.IsNullOrWhiteSpace(job.TaskId)) await tasks.StartTaskAsync(job.TaskId);
-            if (!string.IsNullOrWhiteSpace(job.TaskItemId))
-                await tasks.SetItemStageAsync(job.TaskItemId, VideoTaskItemStage.Downloading, job.SavePath);
-            job.VideoRecordId = video.Id;
-            job.Attempts++;
-            job.UpdateTime = DateTime.UtcNow;
-            if (await db.Updateable(job).UpdateColumns(x => new { x.VideoRecordId, x.Attempts, x.UpdateTime })
-                .Where(x => x.Id == job.Id && x.Status == 0).ExecuteCommandAsync() != 1) return;
+            var acquiredProbe = false;
             try
             {
-                var replacement = await services.GetRequiredService<WorkReplacementService>().ReplaceAsync(job, cancellationToken);
-                await tasks.RecordSourceSuccessAsync(video.CookieId);
-                await FinishAsync(db, job, true, null);
                 if (!string.IsNullOrWhiteSpace(job.TaskItemId))
-                    await tasks.MarkSucceededAsync(job.TaskItemId, replacement.FileSize, replacement.Id);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
-            catch (OperationCanceledException ex)
-            {
-                var parent = string.IsNullOrWhiteSpace(job.TaskId) ? null
-                    : await db.Queryable<VideoDownloadTask>().InSingleAsync(job.TaskId);
-                if (parent?.Status is VideoTaskStatus.Paused or VideoTaskStatus.Cancelled) return;
-                // HttpClient also throws cancellation for timeouts; those are real failures,
-                // not a pause request, and must not silently loop forever.
-                await FinishAsync(db, job, false, "来源请求超时或已中断，未替换，原版本已保留。");
-                if (!string.IsNullOrWhiteSpace(job.TaskItemId))
-                    await tasks.MarkFailedAsync(job.TaskItemId,
-                        new TimeoutException("来源请求超时或已中断，未替换，原版本已保留。", ex), VideoTaskErrorType.SourceUnavailable);
-            }
-            catch (ReplacementDownloadException ex)
-            {
-                var disposition = SourceFailureDisposition.Continue;
-                if (!string.IsNullOrWhiteSpace(job.TaskItemId))
-                    disposition = await tasks.MarkDownloadFailedAsync(job.TaskItemId, video.CookieId, ex.Result);
-                if (disposition == SourceFailureDisposition.Continue)
-                    await FinishAsync(db, job, false, "未替换，原版本已保留：" + ex.Message);
-            }
-            catch (Exception ex)
-            {
-                var committed = await db.Queryable<DouyinReDownload>().InSingleAsync(job.Id);
-                if (committed?.Status == 1)
                 {
-                    Serilog.Log.Warning(ex, "作品已提交，任务计数将在恢复时更新：{VideoId}", video.Id);
-                    await CompleteTaskWhenIdleAsync(db, tasks, job.TaskId);
-                    return;
+                    var tracked = await db.Queryable<VideoDownloadTaskItem>().InSingleAsync(job.TaskItemId);
+                    var waitingForSource = tracked?.Stage == VideoTaskItemStage.WaitingForSource;
+                    var access = waitingForSource
+                        ? await tasks.TryAcquireSourceAsync(video.CookieId, tracked.Id)
+                        : await tasks.GetSourceAccessAsync(video.CookieId);
+                    if (!access.Allowed)
+                    {
+                        await tasks.WaitItemForSourceAsync(job.TaskItemId, video.CookieId, access.Message);
+                        return;
+                    }
+                    acquiredProbe = waitingForSource && access.IsProbe;
+                    if (waitingForSource)
+                    {
+                        tracked.Stage = VideoTaskItemStage.Pending;
+                        tracked.ErrorMessage = null;
+                        tracked.ErrorType = VideoTaskErrorType.None;
+                        tracked.UpdatedAt = DateTime.Now;
+                        await db.Updateable(tracked).ExecuteCommandAsync();
+                    }
                 }
-                Serilog.Log.Warning(ex, "作品重新替换失败，原记录和原文件保留：{VideoId}", video.Id);
-                await FinishAsync(db, job, false, "未替换，原版本已保留：" + ex.Message);
+                if (!string.IsNullOrWhiteSpace(job.TaskId)) await tasks.StartTaskAsync(job.TaskId);
                 if (!string.IsNullOrWhiteSpace(job.TaskItemId))
-                    await tasks.MarkFailedAsync(job.TaskItemId,
-                        new IOException("未替换，原版本已保留：" + ex.Message, ex),
-                        ex is MediaStorageException ? VideoTaskErrorType.StorageUnavailable : VideoTaskErrorType.SourceUnavailable);
+                    await tasks.SetItemStageAsync(job.TaskItemId, VideoTaskItemStage.Downloading, job.SavePath);
+                job.VideoRecordId = video.Id;
+                job.Attempts++;
+                job.UpdateTime = DateTime.UtcNow;
+                if (await db.Updateable(job).UpdateColumns(x => new { x.VideoRecordId, x.Attempts, x.UpdateTime })
+                    .Where(x => x.Id == job.Id && x.Status == 0).ExecuteCommandAsync() != 1) return;
+                try
+                {
+                    var replacement = await services.GetRequiredService<WorkReplacementService>().ReplaceAsync(job, cancellationToken);
+                    await tasks.RecordSourceSuccessAsync(video.CookieId);
+                    await FinishAsync(db, job, true, null);
+                    if (!string.IsNullOrWhiteSpace(job.TaskItemId))
+                        await tasks.MarkSucceededAsync(job.TaskItemId, replacement.FileSize, replacement.Id);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+                catch (OperationCanceledException ex)
+                {
+                    var parent = string.IsNullOrWhiteSpace(job.TaskId) ? null
+                        : await db.Queryable<VideoDownloadTask>().InSingleAsync(job.TaskId);
+                    if (parent?.Status is VideoTaskStatus.Paused or VideoTaskStatus.Cancelled) return;
+                    // HttpClient also throws cancellation for timeouts; those are real failures,
+                    // not a pause request, and must not silently loop forever.
+                    await FinishAsync(db, job, false, "来源请求超时或已中断，未替换，原版本已保留。");
+                    if (!string.IsNullOrWhiteSpace(job.TaskItemId))
+                        await tasks.MarkFailedAsync(job.TaskItemId,
+                            new TimeoutException("来源请求超时或已中断，未替换，原版本已保留。", ex), VideoTaskErrorType.SourceUnavailable);
+                }
+                catch (ReplacementDownloadException ex)
+                {
+                    var disposition = SourceFailureDisposition.Continue;
+                    if (!string.IsNullOrWhiteSpace(job.TaskItemId))
+                        disposition = await tasks.MarkDownloadFailedAsync(job.TaskItemId, video.CookieId, ex.Result);
+                    if (disposition == SourceFailureDisposition.Continue)
+                        await FinishAsync(db, job, false, "未替换，原版本已保留：" + ex.Message);
+                }
+                catch (Exception ex)
+                {
+                    var committed = await db.Queryable<DouyinReDownload>().InSingleAsync(job.Id);
+                    if (committed?.Status == 1)
+                    {
+                        Serilog.Log.Warning(ex, "作品已提交，任务计数将在恢复时更新：{VideoId}", video.Id);
+                        await CompleteTaskWhenIdleAsync(db, tasks, job.TaskId);
+                        return;
+                    }
+                    Serilog.Log.Warning(ex, "作品重新替换失败，原记录和原文件保留：{VideoId}", video.Id);
+                    await FinishAsync(db, job, false, "未替换，原版本已保留：" + ex.Message);
+                    if (!string.IsNullOrWhiteSpace(job.TaskItemId))
+                        await tasks.MarkFailedAsync(job.TaskItemId,
+                            new IOException("未替换，原版本已保留：" + ex.Message, ex),
+                            ex is MediaStorageException ? VideoTaskErrorType.StorageUnavailable : VideoTaskErrorType.SourceUnavailable);
+                }
+                await CompleteTaskWhenIdleAsync(db, tasks, job.TaskId);
             }
-            await CompleteTaskWhenIdleAsync(db, tasks, job.TaskId);
+            finally
+            {
+                if (acquiredProbe) await tasks.ReleaseSourceProbeAsync(video.CookieId);
+            }
         }
 
         private static async Task CompleteTaskWhenIdleAsync(ISqlSugarClient db, VideoTaskService tasks, string taskId)

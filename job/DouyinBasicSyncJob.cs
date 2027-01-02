@@ -708,7 +708,6 @@ namespace dy.net.job
                         if (follows != null && follows.Any())
                         {
                             var failures = new List<string>();
-                            var consecutiveFailures = 0;
                             for (var index = 0; index < follows.Count; index++)
                             {
                                 var followed = follows[index];
@@ -721,7 +720,6 @@ namespace dy.net.job
                                     bool hasMore = true;
                                     (syncCount, cursor, hasMore) = await GetAndSaveViedos(cookie, config, syncCount, cursor, hasMore, followed, cancellationToken: cancellationToken);
                                     await HandleSyncCompletion(cookie, syncCount, followed);
-                                    consecutiveFailures = 0;
                                     Log.Information("[{UserName}][关注][{AuthorName}]博主处理结束 {Index}/{Total}，耗时 {ElapsedMs} ms",
                                         cookie.UserName, followed.UperName, index + 1, follows.Count, authorElapsed.ElapsedMilliseconds);
                                     if (index < follows.Count - 1)
@@ -729,17 +727,13 @@ namespace dy.net.job
                                 }
                                 catch (Exception ex)
                                 {
-                                    consecutiveFailures++;
+                                    // 单个博主（私密、无作品、已注销或接口异常）失败只跳过该博主，不再因为连续几个失败中止整轮扫描。
                                     var reason = ex.GetBaseException().Message;
                                     failures.Add($"{followed?.UperName ?? followed?.SecUid ?? "未知博主"}：{reason}");
                                     Log.Error(ex, "[{Cookie}][{Type}][{Author}]获取或处理作品失败，继续下一个博主",
                                         cookie.UserName, VideoType.GetDesc(), followed?.UperName ?? followed?.SecUid);
-                                    if (consecutiveFailures >= 3)
-                                    {
-                                        var remaining = follows.Count - index - 1;
-                                        failures.Add($"连续 3 个博主获取失败，本轮提前结束，尚有 {remaining} 个博主未扫描");
-                                        break;
-                                    }
+                                    if (index < follows.Count - 1)
+                                        await DelayBetweenRequestsAsync(cancellationToken);
                                 }
                             }
                             if (failures.Count > 0)
@@ -1507,6 +1501,9 @@ namespace dy.net.job
                                     if (!string.IsNullOrWhiteSpace(dynamicVideo.VideoCoverSavePath))
                                         await mediaStorageRouter.Resolve(dynamicVideo.StorageType).DeleteAsync(dynamicVideo.VideoCoverSavePath);
                                     Log.Error($"[{cookie.UserName}][{VideoType.GetDesc()}]-动态视频[{item.Desc}]合并或上传失败，不保存无效远端记录");
+                                    if (!string.IsNullOrWhiteSpace(_currentTaskItemId))
+                                        await videoTaskService.MarkFailedAsync(_currentTaskItemId,
+                                            new IOException("动态视频合并或上传失败"), VideoTaskErrorType.StorageUnavailable);
                                     continue;
                                 }
 
@@ -2199,13 +2196,18 @@ namespace dy.net.job
                 videoEntity.VideoUrl = "/"; // 合成视频没有原始URL
                 videoEntity.ViedoType = VideoType;
                 videoEntity.OnlyImgOrOnlyMp3 = !config.DownImageVideo;
-                videoEntity.SavedFiles = JsonConvert.SerializeObject(savedFiles);
+                // 远端存储上传后清理了本地临时目录，清单必须记录远端路径而不是临时路径。
+                videoEntity.SavedFiles = JsonConvert.SerializeObject(ActiveStorageType.IsRemote()
+                    ? (uploadedArtifacts?.Select(x => x.Path).Where(x => !string.IsNullOrWhiteSpace(x)).ToList() ?? new List<string>())
+                    : savedFiles);
                 videoEntity.IsMergeVideo = 1;// 标记为图片合成视频
                 if (uploadedArtifacts?.Count > 0)
                     videoEntity.DynamicVideos = JsonConvert.SerializeObject(uploadedArtifacts);
 
 
                 WorkFileInventory.Refresh(videoEntity);
+                // 图文成功不代表视频媒体源已验证；释放探测占用，保留待探测状态让后续条目继续探测。
+                await videoTaskService.ReleaseSourceProbeAsync(cookie.Id);
                 return videoEntity;
             }
             catch (Exception ex)

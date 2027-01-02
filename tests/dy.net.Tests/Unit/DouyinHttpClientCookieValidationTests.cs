@@ -303,6 +303,79 @@ public class DouyinHttpClientCookieValidationTests
         Assert.Empty(handler.Requests);
     }
 
+    [Fact]
+    public async Task SyncUpderPostVideos_SendsSignedPostRequest()
+    {
+        const string cookie = "sessionid=abc; UIFID=u1";
+        const string secUserId = "MS4wLjABAAAA_test-uid";
+        var handler = new RecordingHandler(req => Json("{\"status_code\":0,\"aweme_list\":[],\"has_more\":0}"));
+        using var service = new DouyinHttpClientService(new FakeFactory(handler), null);
+
+        var result = await service.SyncUpderPostVideos("20", "0", secUserId, cookie);
+
+        Assert.NotNull(result);
+        var request = Assert.Single(handler.Requests);
+        Assert.Equal(HttpMethod.Get, request.Method);
+        Assert.Equal("/aweme/v1/web/aweme/post/", request.Path);
+        Assert.Null(request.Body);
+        Assert.Equal($"{DouyinWebSigner.DouyinOrigin}/user/{secUserId}", request.Referer);
+        Assert.Equal(cookie, request.Header("Cookie"));
+        Assert.Equal("u1", request.Header("uifid"));
+        Assert.Contains("sec_user_id=" + secUserId, request.Query);
+        Assert.Contains("max_cursor=0", request.Query);
+        Assert.Contains("count=20", request.Query);
+        Assert.DoesNotContain("msToken=", request.Query);
+        Assert.DoesNotContain("a_bogus=", request.Query);
+
+        var expected = BuildExpectedQuery(
+            DouyinRequestParamManager.CreatePostParams(secUserId, "0", "20")
+                .Where(p => !DouyinWebSigner.IsPlaceholderKey(p.Key)),
+            "u1", null, request.Query);
+        Assert.Equal(expected.Query, request.Query);
+        Assert.Equal(expected.Signature, request.Header("x-secsdk-web-signature"));
+    }
+
+    [Fact]
+    public async Task SyncUpderPostVideos_EmptyBody_ThrowsForAuthorIsolation()
+    {
+        const string cookie = "sessionid=abc; UIFID=u1";
+        var handler = new RecordingHandler(req => Plain(HttpStatusCode.OK, ""));
+        using var service = new DouyinHttpClientService(new FakeFactory(handler), null);
+
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            service.SyncUpderPostVideos("20", "0", "MS4wLjABAAAA_test-uid", cookie));
+    }
+
+    [Fact]
+    public async Task SyncFavoriteVideos_SendsSignedFavoriteRequest()
+    {
+        const string cookie = "sessionid=abc; UIFID=u1";
+        const string secUserId = "MS4wLjABAAAA_test-uid";
+        var handler = new RecordingHandler(req => Json("{\"status_code\":0,\"aweme_list\":[]}"));
+        using var service = new DouyinHttpClientService(new FakeFactory(handler), null);
+
+        var result = await service.SyncFavoriteVideos("18", "0", secUserId, cookie);
+
+        Assert.NotNull(result);
+        var request = Assert.Single(handler.Requests);
+        Assert.Equal(HttpMethod.Get, request.Method);
+        Assert.Equal("/aweme/v1/web/aweme/favorite/", request.Path);
+        Assert.Null(request.Body);
+        Assert.Equal(DouyinWebSigner.FavoriteReferer, request.Referer);
+        Assert.Equal(cookie, request.Header("Cookie"));
+        Assert.Equal("u1", request.Header("uifid"));
+        Assert.Contains("sec_user_id=" + secUserId, request.Query);
+        Assert.Contains("max_cursor=0", request.Query);
+        Assert.Contains("count=18", request.Query);
+
+        var expected = BuildExpectedQuery(
+            DouyinRequestParamManager.CreateFavoriteParams(secUserId, "0", "18")
+                .Where(p => !DouyinWebSigner.IsPlaceholderKey(p.Key)),
+            "u1", null, request.Query);
+        Assert.Equal(expected.Query, request.Query);
+        Assert.Equal(expected.Signature, request.Header("x-secsdk-web-signature"));
+    }
+
     private static DouyinWebSigner.SignedQuery BuildExpectedQuery(
         IEnumerable<KeyValuePair<string, string>> signableParameters,
         string uifid,

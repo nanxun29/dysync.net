@@ -29,6 +29,9 @@ namespace dy.net.utils
         /// <summary>关注列表在网页「喜欢」标签页下真实请求的 Referer。</summary>
         public const string FollowingReferer = "https://www.douyin.com/user/self?showTab=like";
 
+        /// <summary>喜欢（点赞）列表在网页「喜欢」标签页下真实请求的 Referer。</summary>
+        public const string FavoriteReferer = "https://www.douyin.com/user/self?showTab=like";
+
         /// <summary>Cookie 中可能存放 uifid 的字段（按优先级；比较时忽略大小写）。</summary>
         private static readonly string[] UifidCookieNames =
         {

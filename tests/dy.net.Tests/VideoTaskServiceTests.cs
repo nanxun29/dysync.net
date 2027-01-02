@@ -644,6 +644,125 @@ public class VideoTaskServiceTests
     }
 
     [Fact]
+    public async Task StorageFailure_ReleasesSourceProbeLockAndKeepsPending()
+    {
+        using var host = VideoTaskTestHost.Create();
+        await host.Database.Insertable(new DouyinCookie
+        {
+            Id = "cookie",
+            UserName = "账号",
+            Cookies = "valid",
+            SourceProbePending = true,
+            SourceProbeInProgress = true,
+            SourceHealthUpdatedAt = DateTime.UtcNow
+        }).ExecuteCommandAsync();
+        var task = await host.Tasks.CreateTaskAsync(VideoTaskType.Sync, VideoTaskTrigger.Manual, "探测条目存储失败");
+        var item = await host.Tasks.AddItemAsync(task.Id, "aweme", "cookie", "账号",
+            VideoTypeEnum.dy_follows, "图文作品", "作者");
+        await host.Tasks.MarkDownloadFailedAsync(item.Id, "cookie", new MediaDownloadResult
+        {
+            Success = false,
+            FailureKind = MediaDownloadFailureKind.StorageUnavailable,
+            Message = "远端写入失败"
+        });
+
+        var cookie = await host.Database.Queryable<DouyinCookie>().InSingleAsync("cookie");
+        Assert.False(cookie.SourceProbeInProgress);
+        Assert.True(cookie.SourceProbePending);
+        item = await host.Database.Queryable<VideoDownloadTaskItem>().InSingleAsync(item.Id);
+        Assert.Equal(VideoTaskItemStage.Failed, item.Stage);
+        Assert.Equal(VideoTaskErrorType.StorageUnavailable, item.ErrorType);
+    }
+
+    [Fact]
+    public async Task NonSourceFailureAndSkip_ReleaseSourceProbeLock()
+    {
+        using var host = VideoTaskTestHost.Create();
+        await host.Database.Insertable(new DouyinCookie
+        {
+            Id = "cookie",
+            UserName = "账号",
+            Cookies = "valid",
+            SourceProbePending = true,
+            SourceProbeInProgress = true,
+            SourceHealthUpdatedAt = DateTime.UtcNow
+        }).ExecuteCommandAsync();
+        var task = await host.Tasks.CreateTaskAsync(VideoTaskType.Sync, VideoTaskTrigger.Manual, "探测条目失败/跳过");
+        var failed = await host.Tasks.AddItemAsync(task.Id, "failed", "cookie", "账号",
+            VideoTypeEnum.dy_follows, "失败作品", "作者");
+        await host.Tasks.MarkFailedAsync(failed.Id, new IOException("图文合成失败"));
+
+        var cookie = await host.Database.Queryable<DouyinCookie>().InSingleAsync("cookie");
+        Assert.False(cookie.SourceProbeInProgress);
+        Assert.True(cookie.SourceProbePending);
+
+        cookie.SourceProbeInProgress = true;
+        cookie.SourceHealthUpdatedAt = DateTime.UtcNow;
+        await host.Database.Updateable(cookie).ExecuteCommandAsync();
+        await host.Tasks.MarkSkippedAsync(task.Id, "skipped", "cookie", "账号",
+            VideoTypeEnum.dy_follows, "跳过作品", "作者", VideoTaskSkipReason.AlreadyExists, "已存在");
+
+        cookie = await host.Database.Queryable<DouyinCookie>().InSingleAsync("cookie");
+        Assert.False(cookie.SourceProbeInProgress);
+        Assert.True(cookie.SourceProbePending);
+    }
+
+    [Fact]
+    public async Task StaleSourceProbe_IsReleasedForNextAttempt()
+    {
+        using var host = VideoTaskTestHost.Create();
+        await host.Database.Insertable(new DouyinCookie
+        {
+            Id = "cookie",
+            UserName = "账号",
+            Cookies = "valid",
+            SourceProbePending = true,
+            SourceProbeInProgress = true,
+            SourceHealthUpdatedAt = DateTime.UtcNow.AddMinutes(-30)
+        }).ExecuteCommandAsync();
+        var task = await host.Tasks.CreateTaskAsync(VideoTaskType.Sync, VideoTaskTrigger.Manual, "僵死探测");
+        var item = await host.Tasks.AddItemAsync(task.Id, "aweme", "cookie", "账号",
+            VideoTypeEnum.dy_follows, "图文作品", "作者");
+        await host.Tasks.WaitItemForSourceAsync(item.Id, "cookie", "该授权正在执行来源恢复探测。");
+
+        var decision = await host.Tasks.TryAcquireSourceAsync("cookie", item.Id);
+
+        Assert.True(decision.Allowed);
+        Assert.True(decision.IsProbe);
+        var cookie = await host.Database.Queryable<DouyinCookie>().InSingleAsync("cookie");
+        Assert.True(cookie.SourceProbeInProgress);
+        Assert.True(cookie.SourceProbePending);
+    }
+
+    [Fact]
+    public async Task FreshSyncItem_CanProbeEvenWhenOlderWaitingItemsExist()
+    {
+        using var host = VideoTaskTestHost.Create();
+        await host.Database.Insertable(new DouyinCookie
+        {
+            Id = "cookie",
+            UserName = "账号",
+            Cookies = "valid",
+            SourceProbePending = true
+        }).ExecuteCommandAsync();
+        var oldTask = await host.Tasks.CreateTaskAsync(VideoTaskType.Sync, VideoTaskTrigger.Scheduled, "旧任务");
+        var oldItem = await host.Tasks.AddItemAsync(oldTask.Id, "old", "cookie", "账号",
+            VideoTypeEnum.dy_follows, "旧作品", "作者");
+        await host.Tasks.WaitItemForSourceAsync(oldItem.Id, "cookie", "等待探测");
+
+        var newTask = await host.Tasks.CreateTaskAsync(VideoTaskType.Sync, VideoTaskTrigger.Scheduled, "新同步");
+        var newItem = await host.Tasks.AddItemAsync(newTask.Id, "new", "cookie", "账号",
+            VideoTypeEnum.dy_follows, "新作品", "作者");
+
+        var decision = await host.Tasks.TryAcquireSourceAsync("cookie", newItem.Id);
+
+        Assert.True(decision.Allowed);
+        Assert.True(decision.IsProbe);
+        var oldDecision = await host.Tasks.TryAcquireSourceAsync("cookie", oldItem.Id);
+        Assert.False(oldDecision.Allowed);
+    }
+
+    [Fact]
     public async Task UnexcludeOnly_RemovesAllDuplicateRowsWithoutCreatingTask()
     {
         using var host = VideoTaskTestHost.Create();
