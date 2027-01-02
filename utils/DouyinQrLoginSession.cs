@@ -154,6 +154,19 @@ namespace dy.net.utils
             {
                 switch ((action.Type ?? string.Empty).ToLowerInvariant())
                 {
+                    case "click":
+                        try
+                        {
+                            await Send("Input.dispatchMouseEvent", new { type = "mouseMoved", x, y, button = "none", buttons = 0 });
+                            await Send("Input.dispatchMouseEvent", new { type = "mousePressed", x, y, button = "left", buttons = 1, clickCount = 1 });
+                        }
+                        finally
+                        {
+                            _mouseDown = false;
+                            await Send("Input.dispatchMouseEvent", new { type = "mouseReleased", x, y, button = "left", buttons = 0, clickCount = 1 });
+                        }
+                        return true;
+
                     case "down":
                         await Send("Input.dispatchMouseEvent", new { type = "mouseMoved", x, y, button = "none", buttons = 0 });
                         await Send("Input.dispatchMouseEvent", new { type = "mousePressed", x, y, button = "left", buttons = 1, clickCount = 1 });
@@ -218,6 +231,7 @@ namespace dy.net.utils
             }
             catch (Exception ex) when (ex is CdpException || ex is TimeoutException || ex is OperationCanceledException || ex is ObjectDisposedException)
             {
+                Log.Debug("扫码浏览器操作未完成：{ErrorType}", ex.GetType().Name);
                 return false;
             }
         }
@@ -322,6 +336,7 @@ namespace dy.net.utils
                 ct);
 
             await PageSendAsync("Page.navigate", new { url = LoginUrl }, ct);
+            await PageSendAsync("Page.bringToFront", null, ct);
         }
 
         /// <summary>

@@ -67,7 +67,7 @@ namespace dy.net.model.dto
     public class DouyinQrLoginActionDto
     {
         /// <summary>
-        /// down / move / up（鼠标）、scroll（滚轮）、text（输入文字）、key（按键）
+        /// click（点击）、down / move / up（拖动）、scroll（滚轮）、text（输入文字）、key（按键）
         /// </summary>
         public string Type { get; set; }
 

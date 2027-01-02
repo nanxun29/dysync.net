@@ -128,7 +128,7 @@ Cookie 及 `sec_user_id` 是同步功能的核心，需严格按步骤获取，�
 抖音的二维码接口必须由真实浏览器发起，所以扫码功能需要一个 Chromium 内核的浏览器：
 
 - **Windows / 桌面环境运行**：自动使用本机已安装的 Chrome 或 Edge，无需配置。装在非默认位置时用 `QrBrowserPath` 指定可执行文件路径。
-- **飞牛 x86_64 FPK**：在「抖音授权 → 扫码浏览器」按需安装。国内网络可优先选择国内镜像（npmmirror），也可选择 Google。Chrome 保存到应用数据目录，安装时会试启动。停止扫码后可以卸载组件，已保存的授权会保留。
+- **飞牛 x86_64 FPK**：在「抖音授权 → 扫码浏览器」从 Google 按需安装。Chrome 保存到应用数据目录，安装时会试启动。停止扫码后可以卸载组件，已保存的授权会保留。
 - **Docker 部署**：同时启用 `docker-compose.yml` 中的 `dysync-chrome` 服务和 `QrBrowserUrl` 配置。
 
 

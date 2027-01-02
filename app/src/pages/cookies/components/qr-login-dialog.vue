@@ -16,7 +16,7 @@ type QrState = 'starting' | 'waiting' | 'scanned' | 'confirming' | 'success' | '
 
 // 与后端 DouyinQrLoginActionDto 保持一致
 interface BrowserAction {
-  type: 'down' | 'move' | 'up' | 'scroll' | 'text' | 'key'
+  type: 'click' | 'down' | 'move' | 'up' | 'scroll' | 'text' | 'key'
   x?: number
   y?: number
   deltaY?: number
@@ -59,6 +59,8 @@ const showScreen = ref(false)
 const inputText = ref('')
 const screenLoading = ref(false)
 const screenImg = ref<HTMLImageElement | null>(null)
+const actionError = ref('')
+const sendingText = ref(false)
 
 let pollTimer: ReturnType<typeof setTimeout> | undefined
 let screenTimer: ReturnType<typeof setTimeout> | undefined
@@ -66,7 +68,7 @@ let screenFetching = false
 let lastInteractAt = 0
 let lastMoveAt = 0
 let lastWheelAt = 0
-let pressing = false
+let pointer: { id: number, x: number, y: number, point: { x: number, y: number }, dragging: boolean } | undefined
 // 后端提示需要在页面上操作时自动切到浏览器画面，只切一次，之后尊重用户自己的选择
 let autoSwitched = false
 // 操作必须按顺序送达（按下、移动、松开），用一条 Promise 链串起来
@@ -127,7 +129,9 @@ function start() {
   screenLoading.value = false
   screenFetching = false
   autoSwitched = false
-  pressing = false
+  pointer = undefined
+  actionError.value = ''
+  sendingText.value = false
   lastInteractAt = 0
   actionChain = Promise.resolve()
 
@@ -234,14 +238,29 @@ function loadScreen(seq: number) {
     })
 }
 
-function sendAction(action: BrowserAction) {
+function sendAction(action: BrowserAction): Promise<boolean> {
   const id = sessionId.value
+  const seq = runSeq
   if (!id)
-    return
+    return Promise.resolve(false)
   lastInteractAt = Date.now()
-  actionChain = actionChain.then(() =>
-    cookieApi.qrAction(id, action as Record<string, any>).catch(() => {}),
-  )
+  const result = actionChain.then(async () => {
+    if (seq !== runSeq)
+      return false
+    try {
+      await cookieApi.qrAction(id, { ...action })
+      if (seq === runSeq)
+        actionError.value = ''
+      return true
+    }
+    catch (err) {
+      if (seq === runSeq)
+        actionError.value = errorMessage(err, '浏览器未收到操作，请再试一次')
+      return false
+    }
+  })
+  actionChain = result
+  return result
 }
 
 // 把鼠标在图片上的位置换算成页面坐标（截图像素与页面坐标一致）
@@ -259,33 +278,47 @@ function toPagePoint(e: MouseEvent) {
 }
 
 function onPointerDown(e: PointerEvent) {
-  if (e.button !== 0)
+  if (e.button !== 0 || pointer)
     return
   const point = toPagePoint(e)
   if (!point)
     return
-  pressing = true
-  ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
-  sendAction({ type: 'down', ...point })
+  pointer = { id: e.pointerId, x: e.clientX, y: e.clientY, point, dragging: false }
+  const target = e.currentTarget as HTMLElement
+  try {
+    target.setPointerCapture(e.pointerId)
+  }
+  catch {
+    // 部分内置浏览器不支持捕获，图片内的单击仍可使用。
+  }
 }
 
 function onPointerMove(e: PointerEvent) {
-  if (!pressing || Date.now() - lastMoveAt < MOVE_THROTTLE)
+  if (!pointer || pointer.id !== e.pointerId || Date.now() - lastMoveAt < MOVE_THROTTLE)
     return
   const point = toPagePoint(e)
   if (!point)
     return
+  if (!pointer.dragging) {
+    if (Math.hypot(e.clientX - pointer.x, e.clientY - pointer.y) < 8)
+      return
+    pointer.dragging = true
+    void sendAction({ type: 'down', ...pointer.point })
+  }
   lastMoveAt = Date.now()
   sendAction({ type: 'move', ...point })
 }
 
-function onPointerUp(e: PointerEvent) {
-  if (!pressing)
+function finishPointer(e: PointerEvent, canceled = false) {
+  const active = pointer
+  if (!active || active.id !== e.pointerId)
     return
-  pressing = false
-  const point = toPagePoint(e)
-  if (point)
-    sendAction({ type: 'up', ...point })
+  pointer = undefined
+  const point = toPagePoint(e) ?? active.point
+  if (active.dragging)
+    void sendAction({ type: 'up', ...point })
+  else if (!canceled)
+    void sendAction({ type: 'click', ...point })
 }
 
 function onWheel(e: WheelEvent) {
@@ -298,14 +331,21 @@ function onWheel(e: WheelEvent) {
   sendAction({ type: 'scroll', ...point, deltaY: e.deltaY })
 }
 
-function sendText() {
-  if (!inputText.value)
+async function sendText() {
+  if (!inputText.value || sendingText.value)
     return
-  sendAction({ type: 'text', text: inputText.value })
-  inputText.value = ''
+  const text = inputText.value
+  const seq = runSeq
+  sendingText.value = true
+  const sent = await sendAction({ type: 'text', text })
+  if (seq === runSeq) {
+    sendingText.value = false
+    if (sent && inputText.value === text)
+      inputText.value = ''
+  }
 }
 
-function sendKey(key: 'Enter' | 'Backspace') {
+function sendKey(key: 'Enter' | 'Backspace' | 'Tab') {
   sendAction({ type: 'key', key })
 }
 
@@ -387,8 +427,9 @@ onBeforeUnmount(stop)
                 draggable="false"
                 @pointerdown.prevent="onPointerDown"
                 @pointermove="onPointerMove"
-                @pointerup="onPointerUp"
-                @pointercancel="onPointerUp"
+                @pointerup="finishPointer($event)"
+                @pointercancel="finishPointer($event, true)"
+                @lostpointercapture="finishPointer($event, true)"
                 @wheel.prevent="onWheel"
                 @contextmenu.prevent
               >
@@ -407,16 +448,22 @@ onBeforeUnmount(stop)
                 aria-label="输入要发送到浏览器画面的文字"
                 @keydown.enter.prevent="sendText"
               />
-              <Button size="sm" class="h-9" :disabled="!inputText || !screenImage" @click="sendText">
+              <Button size="sm" class="h-9" :disabled="!inputText || !screenImage || sendingText" @click="sendText">
                 发送
               </Button>
               <Button variant="outline" size="sm" class="h-9" :disabled="!screenImage" @click="sendKey('Backspace')">
                 退格
               </Button>
+              <Button variant="outline" size="sm" class="h-9" :disabled="!screenImage" @click="sendKey('Tab')">
+                切换焦点
+              </Button>
               <Button variant="outline" size="sm" class="h-9" :disabled="!screenImage" @click="sendKey('Enter')">
                 回车
               </Button>
             </div>
+            <p v-if="actionError" class="text-xs text-destructive" role="alert">
+              {{ actionError }}
+            </p>
 
             <p class="text-xs leading-relaxed text-muted-foreground">
               这是服务器上浏览器的实时画面，可以直接点击、拖动、滚动完成抖音的身份验证。画面有延迟，操作后请稍等片刻。

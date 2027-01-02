@@ -304,11 +304,11 @@ namespace dy.net.Controllers
         public IActionResult GetManagedQrBrowser() => ApiResult.Success(ManagedQrBrowser.Status());
 
         [HttpPost("qr/browser/install")]
-        public IActionResult InstallManagedQrBrowser([FromQuery] string source)
+        public IActionResult InstallManagedQrBrowser()
         {
             try
             {
-                ManagedQrBrowser.StartInstall(source);
+                ManagedQrBrowser.StartInstall();
                 return ApiResult.Success(ManagedQrBrowser.Status());
             }
             catch (InvalidOperationException ex) { return ApiResult.Fail(ex.Message); }

@@ -84,15 +84,14 @@ export const cookieApi = {
   switchStatus: (payload: Record<string, any>) => apiPost<any>('/config/switch', payload),
   qrAvailable: () => apiGet<{ available: boolean }>('/config/qr/available'),
   qrBrowser: () => apiGet<QrBrowserStatus>('/config/qr/browser'),
-  installQrBrowser: (source: 'mirror' | 'official') =>
-    request<QrBrowserStatus>('/config/qr/browser/install', { method: 'POST', query: { source } }),
+  installQrBrowser: () => apiPost<QrBrowserStatus>('/config/qr/browser/install'),
   removeQrBrowser: () => apiPost<QrBrowserStatus>('/config/qr/browser/remove'),
   qrStart: () => apiPost<any>('/config/qr/start'),
   qrStatus: (id: string, v = 0) => apiGet<any>('/config/qr/status', { id, v }),
   qrCancel: (id: string) => apiPost<any>(`/config/qr/cancel?id=${encodeURIComponent(id)}`, {}),
   qrScreenshot: (id: string) => apiGet<{ image: string }>('/config/qr/screenshot', { id }),
   qrAction: (id: string, action: Record<string, any>) =>
-    apiPost<any>(`/config/qr/action?id=${encodeURIComponent(id)}`, action),
+    request<void>('/config/qr/action', { method: 'POST', query: { id }, body: action, timeout: 15000 }),
   fastResetCookie: (payload: { id: string, cookie: string }) => apiPost<any>('/config/FastResetCookie', payload),
 }
 

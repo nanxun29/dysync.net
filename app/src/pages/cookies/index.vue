@@ -365,10 +365,10 @@ async function loadQrBrowser() {
     browserPoll = setTimeout(loadQrBrowser, 2500)
 }
 
-async function installQrBrowser(source: 'mirror' | 'official') {
+async function installQrBrowser() {
   browserBusy.value = true
   try {
-    qrBrowser.value = await cookieApi.installQrBrowser(source)
+    qrBrowser.value = await cookieApi.installQrBrowser()
     if (pageActive && qrBrowser.value.installing)
       browserPoll = setTimeout(loadQrBrowser, 2500)
   }
@@ -477,10 +477,7 @@ onBeforeUnmount(() => {
               </div>
             </div>
             <div v-else class="flex flex-wrap gap-2">
-              <Button size="sm" :disabled="browserBusy || qrBrowser.installing" @click="installQrBrowser('mirror')">
-                从国内镜像安装（npmmirror）
-              </Button>
-              <Button size="sm" variant="outline" :disabled="browserBusy || qrBrowser.installing" @click="installQrBrowser('official')">
+              <Button size="sm" :disabled="browserBusy" @click="installQrBrowser">
                 从 Google 安装
               </Button>
             </div>

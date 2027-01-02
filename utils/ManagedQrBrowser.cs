@@ -35,17 +35,9 @@ internal static class ManagedQrBrowser
         error = _installError, progress = _progress
     };
 
-    public static void StartInstall(string source)
+    public static void StartInstall()
     {
         RequireSupported();
-        var (metadataUrl, downloadBase) = source switch
-        {
-            "mirror" => ("https://cdn.npmmirror.com/binaries/chrome-for-testing/last-known-good-versions.json",
-                         "https://cdn.npmmirror.com/binaries/chrome-for-testing"),
-            "official" => ("https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions.json",
-                            "https://storage.googleapis.com/chrome-for-testing-public"),
-            _ => throw new InvalidOperationException("请选择有效的 Chrome 下载线路。")
-        };
         Enter();
         if (Installed)
         {
@@ -57,14 +49,14 @@ internal static class ManagedQrBrowser
         _installing = true;
         _ = Task.Run(async () =>
         {
-            try { await InstallAsync(metadataUrl, downloadBase); }
+            try { await InstallAsync(); }
             catch (Exception ex)
             {
-                Serilog.Log.Warning(ex, "安装扫码浏览器失败，来源 {Source}", source);
+                Serilog.Log.Warning(ex, "安装扫码浏览器失败");
                 _installError = ex switch
                 {
-                    OperationCanceledException => "下载或检查超时，可以换一条线路重试。",
-                    HttpRequestException => "无法从所选线路下载 Chrome，可以换一条线路重试。",
+                    OperationCanceledException => "下载或检查超时，请检查 NAS 的网络后重试。",
+                    HttpRequestException => "无法从 Google 下载 Chrome，请检查 NAS 的网络后重试。",
                     IOException => "无法写入浏览器组件，请检查 NAS 存储空间和应用权限。",
                     _ => "Chrome 安装或试启动失败，请查看系统日志，检查 NAS 的浏览器依赖。"
                 };
@@ -77,7 +69,7 @@ internal static class ManagedQrBrowser
         });
     }
 
-    private static async Task InstallAsync(string metadataUrl, string downloadBase)
+    private static async Task InstallAsync()
     {
         var staging = _directory + ".installing";
         try
@@ -86,12 +78,13 @@ internal static class ManagedQrBrowser
             var installToken = timeout.Token;
             if (Directory.Exists(staging)) Directory.Delete(staging, true);
             Directory.CreateDirectory(staging);
-            using var metadata = await Http.GetFromJsonAsync<JsonDocument>(metadataUrl, installToken);
+            using var metadata = await Http.GetFromJsonAsync<JsonDocument>(
+                "https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions.json", installToken);
             var version = metadata.RootElement.GetProperty("channels").GetProperty("Stable").GetProperty("version").GetString();
             if (!Regex.IsMatch(version ?? "", @"\A[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\z"))
                 throw new InvalidOperationException("Chrome 官方版本信息无效。");
 
-            var url = $"{downloadBase}/{version}/linux64/chrome-linux64.zip";
+            var url = $"https://storage.googleapis.com/chrome-for-testing-public/{version}/linux64/chrome-linux64.zip";
             var archive = Path.Combine(staging, "chrome.zip");
             using (var response = await Http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, installToken))
             {
