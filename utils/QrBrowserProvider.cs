@@ -13,19 +13,27 @@ namespace dy.net.utils
     {
         private readonly Process _process;
         private readonly string _userDataDir;
+        private Action _onDispose;
 
         public string WebSocketUrl { get; }
         public bool IsRemote { get; }
 
-        public QrBrowserHandle(string webSocketUrl, Process process = null, string userDataDir = null)
+        public QrBrowserHandle(string webSocketUrl, Process process = null, string userDataDir = null, Action onDispose = null)
         {
             WebSocketUrl = webSocketUrl;
             _process = process;
             _userDataDir = userDataDir;
+            _onDispose = onDispose;
             IsRemote = process == null && userDataDir == null;
         }
 
         public async ValueTask DisposeAsync()
+        {
+            try { await CloseAsync(); }
+            finally { Interlocked.Exchange(ref _onDispose, null)?.Invoke(); }
+        }
+
+        private async ValueTask CloseAsync()
         {
             if (IsRemote)
                 return;
@@ -106,12 +114,9 @@ namespace dy.net.utils
         /// <summary>检测扫码浏览器是否可用，不启动浏览器或创建扫码会话。</summary>
         public static async Task<bool> IsAvailableAsync(CancellationToken cancellationToken)
         {
-            if (string.Equals(GetSetting("deploy"), "fn", StringComparison.OrdinalIgnoreCase))
-                return false;
-
             var remoteUrl = GetSetting(RemoteUrlKey);
             if (string.IsNullOrWhiteSpace(remoteUrl))
-                return !string.IsNullOrEmpty(FindLocalBrowser());
+                return ManagedQrBrowser.Installed || !string.IsNullOrEmpty(FindLocalBrowser());
 
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(TimeSpan.FromSeconds(3));
@@ -140,9 +145,14 @@ namespace dy.net.utils
                 return new QrBrowserHandle(webSocketUrl);
             }
 
+            if (ManagedQrBrowser.Installed)
+                return await ManagedQrBrowser.AcquireAsync(cancellationToken);
+
             var executable = FindLocalBrowser();
             if (string.IsNullOrEmpty(executable))
-                throw new InvalidOperationException(NoBrowserMessage);
+                throw new InvalidOperationException(ManagedQrBrowser.Supported
+                    ? "请在抖音授权页安装扫码浏览器，或手动粘贴 Cookie。"
+                    : NoBrowserMessage);
 
             return await LaunchLocalAsync(executable, cancellationToken);
         }
@@ -210,7 +220,7 @@ namespace dy.net.utils
             return candidates.FirstOrDefault(path => !string.IsNullOrWhiteSpace(path) && File.Exists(path));
         }
 
-        private static async Task<QrBrowserHandle> LaunchLocalAsync(string executable, CancellationToken cancellationToken)
+        internal static async Task<QrBrowserHandle> LaunchLocalAsync(string executable, CancellationToken cancellationToken, Action onDispose = null)
         {
             var userDataDir = Path.Combine(Path.GetTempPath(), "dysync-qr-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(userDataDir);
@@ -238,6 +248,13 @@ namespace dy.net.utils
                 // 容器内通常以 root 运行且 /dev/shm 很小
                 startInfo.ArgumentList.Add("--no-sandbox");
                 startInfo.ArgumentList.Add("--disable-dev-shm-usage");
+                if (string.Equals(GetSetting("deploy"), "fn", StringComparison.OrdinalIgnoreCase))
+                {
+                    // 飞牛应用账号可能没有 HOME，Chrome 的配置和缓存随会话清理。
+                    startInfo.Environment["HOME"] = userDataDir;
+                    startInfo.Environment["XDG_CONFIG_HOME"] = Path.Combine(userDataDir, "config");
+                    startInfo.Environment["XDG_CACHE_HOME"] = Path.Combine(userDataDir, "cache");
+                }
             }
             startInfo.ArgumentList.Add("about:blank");
 
@@ -264,7 +281,7 @@ namespace dy.net.utils
 
                     var webSocketUrl = TryReadDevToolsActivePort(portFile);
                     if (webSocketUrl != null)
-                        return new QrBrowserHandle(webSocketUrl, process, userDataDir);
+                        return new QrBrowserHandle(webSocketUrl, process, userDataDir, onDispose);
 
                     await Task.Delay(150, cancellationToken);
                 }

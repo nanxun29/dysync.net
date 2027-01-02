@@ -300,6 +300,35 @@ namespace dy.net.Controllers
             return ApiResult.Success(new { available = await dy.net.utils.QrBrowserProvider.IsAvailableAsync(cancellationToken) });
         }
 
+        [HttpGet("qr/browser")]
+        public IActionResult GetManagedQrBrowser() => ApiResult.Success(ManagedQrBrowser.Status());
+
+        [HttpPost("qr/browser/install")]
+        public IActionResult InstallManagedQrBrowser([FromQuery] string source)
+        {
+            try
+            {
+                ManagedQrBrowser.StartInstall(source);
+                return ApiResult.Success(ManagedQrBrowser.Status());
+            }
+            catch (InvalidOperationException ex) { return ApiResult.Fail(ex.Message); }
+        }
+
+        [HttpPost("qr/browser/remove")]
+        public IActionResult RemoveManagedQrBrowser()
+        {
+            try
+            {
+                ManagedQrBrowser.Remove();
+                return ApiResult.Success(ManagedQrBrowser.Status());
+            }
+            catch (InvalidOperationException ex) { return ApiResult.Fail(ex.Message); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return ApiResult.Fail("无法卸载浏览器组件，请检查应用目录权限。");
+            }
+        }
+
         /// <summary>
         /// 开始扫码登录：后台打开抖音登录页，返回会话 id
         /// </summary>

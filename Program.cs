@@ -33,6 +33,7 @@ namespace dy.net
             ConfigureHost(builder, isDevelopment);
             // 配置服务--数据库保存路径从命令行参数传入的第一个参数
             string dbPath = args.Length > 0 ? args[0] : "";
+            ManagedQrBrowser.Configure(dbPath);
             // The backup is deliberately completed before DI can construct SqlSugar and run CodeFirst.
             // A failed schema update therefore leaves the previous database, WAL/SHM and key ring recoverable.
             var upgradeBackup = DatabaseUpgradeBackup.Prepare(dbPath);

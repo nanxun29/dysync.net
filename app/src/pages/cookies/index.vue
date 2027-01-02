@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { CheckIcon, CircleAlertIcon, CopyIcon, Loader2Icon, MoreHorizontalIcon, PencilIcon, PlusIcon, PowerIcon, QrCodeIcon, RefreshCwIcon, ShieldCheckIcon, Trash2Icon, XIcon } from '@lucide/vue'
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { toast } from 'vue-sonner'
+
+import type { QrBrowserStatus } from '@/services/api/dysync'
 
 import PageErrorAlert from '@/components/dysync/page-error-alert.vue'
 import StatusBadge from '@/components/dysync/status-badge.vue'
@@ -329,7 +331,58 @@ function statusInfo(r: any): { text: string, tone: 'green' | 'red' | 'amber' | '
   return { text: '正常', tone: 'green' }
 }
 
-onMounted(load)
+const qrBrowser = ref<QrBrowserStatus>()
+const browserBusy = ref(false)
+let browserPoll: ReturnType<typeof setTimeout> | undefined
+let pageActive = true
+
+async function loadQrBrowser() {
+  try {
+    qrBrowser.value = await cookieApi.qrBrowser()
+  }
+  catch (err) {
+    if (pageActive && !qrBrowser.value?.installing)
+      toast.error(errorMessage(err))
+  }
+  if (pageActive && qrBrowser.value?.installing)
+    browserPoll = setTimeout(loadQrBrowser, 2500)
+}
+
+async function installQrBrowser(source: 'mirror' | 'official') {
+  browserBusy.value = true
+  try {
+    qrBrowser.value = await cookieApi.installQrBrowser(source)
+    if (pageActive && qrBrowser.value.installing)
+      browserPoll = setTimeout(loadQrBrowser, 2500)
+  }
+  catch (err) {
+    toast.error(errorMessage(err))
+  }
+  finally {
+    browserBusy.value = false
+  }
+}
+
+function removeQrBrowser() {
+  askConfirm({
+    title: '卸载扫码浏览器',
+    description: '卸载抖小云下载的 Chrome，释放 NAS 存储空间。已保存的抖音授权会保留。',
+    confirmText: '卸载',
+    action: async () => {
+      qrBrowser.value = await cookieApi.removeQrBrowser()
+      toast.success('扫码浏览器已卸载')
+    },
+  })
+}
+
+onMounted(() => {
+  void load()
+  void loadQrBrowser()
+})
+onBeforeUnmount(() => {
+  pageActive = false
+  clearTimeout(browserPoll)
+})
 </script>
 
 <template>
@@ -371,6 +424,30 @@ onMounted(load)
     </template>
 
     <div class="space-y-4">
+      <Card v-if="qrBrowser?.supported" class="flex flex-wrap items-center justify-between gap-3 p-4">
+        <div class="space-y-1">
+          <p class="text-sm font-medium">
+            扫码浏览器
+          </p>
+          <p class="text-sm text-muted-foreground" aria-live="polite">
+            {{ qrBrowser.installing ? '正在下载并检查 Chrome，可离开本页。' : qrBrowser.installed ? '已安装，可以使用抖音 App 扫码。' : '可按需安装独立的 Chrome，用于生成抖音登录二维码。' }}
+          </p>
+          <p v-if="qrBrowser.error && !qrBrowser.installing" class="text-sm text-destructive" role="alert">
+            {{ qrBrowser.error }}
+          </p>
+        </div>
+        <Button v-if="qrBrowser.installed" variant="outline" size="sm" :disabled="qrBrowser.installing" @click="removeQrBrowser">
+          卸载浏览器
+        </Button>
+        <div v-else class="flex flex-wrap gap-2">
+          <Button size="sm" :disabled="browserBusy || qrBrowser.installing" @click="installQrBrowser('mirror')">
+            从国内镜像安装（npmmirror）
+          </Button>
+          <Button size="sm" variant="outline" :disabled="browserBusy || qrBrowser.installing" @click="installQrBrowser('official')">
+            从 Google 安装
+          </Button>
+        </div>
+      </Card>
       <PageErrorAlert :message="loadError" @retry="load" />
 
       <div v-if="loading && !records.length" class="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">

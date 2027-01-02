@@ -64,6 +64,13 @@ export const followApi = {
   add: (payload: Record<string, any>) => apiPost<any>('/follow/add', payload),
 }
 
+export interface QrBrowserStatus {
+  supported: boolean
+  installed: boolean
+  installing: boolean
+  error?: string | null
+}
+
 // ---------- 授权 ----------
 export const cookieApi = {
   paged: (pageIndex = 1, pageSize = 20) => apiPost<PageResult<any>>('/config/paged', { pageIndex, pageSize }),
@@ -71,6 +78,10 @@ export const cookieApi = {
   remove: (id: string) => apiGet<any>('/config/delete', { id }),
   switchStatus: (payload: Record<string, any>) => apiPost<any>('/config/switch', payload),
   qrAvailable: () => apiGet<{ available: boolean }>('/config/qr/available'),
+  qrBrowser: () => apiGet<QrBrowserStatus>('/config/qr/browser'),
+  installQrBrowser: (source: 'mirror' | 'official') =>
+    request<QrBrowserStatus>('/config/qr/browser/install', { method: 'POST', query: { source } }),
+  removeQrBrowser: () => apiPost<QrBrowserStatus>('/config/qr/browser/remove'),
   qrStart: () => apiPost<any>('/config/qr/start'),
   qrStatus: (id: string, v = 0) => apiGet<any>('/config/qr/status', { id, v }),
   qrCancel: (id: string) => apiPost<any>(`/config/qr/cancel?id=${encodeURIComponent(id)}`, {}),
